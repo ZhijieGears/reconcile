@@ -10,7 +10,7 @@ It never decides what is not certain: that is shown to people with all the ways 
 
 Everything is a plain function: no file is opened, no network, clock or random source is used, nothing is kept between calls. There is no `unsafe` code in this crate.
 
-What it does **not** do: change currencies; say that `Miller` and `Müller` are the same; learn from what people decided; book anything; fetch statements from a bank; read PDF or CSV statements.
+What it does **not** do: change currencies; decide which of two that are there twice is the right one (take one out of the list, or both stay unsure); say that `Miller` and `Müller` are the same; learn from what people decided; book anything; fetch statements from a bank; read PDF or CSV statements.
 
 ```toml
 [dependencies]
@@ -18,7 +18,7 @@ reconcile = { git = "https://github.com/ZhijieGears/reconcile", tag = "v0.1.0", 
 jiff = "1.1" # for the days
 ```
 
-Amounts are whole numbers in the smallest unit of their currency: 1250 are 12.50 EUR. Places in lists are counted from 0.
+Amounts are whole numbers in the smallest unit of their currency: 1250 are 12.50 EUR. Places in lists are counted from 0. All types are `Clone` and `Debug`, the enums `Copy` but for `Error`; `Error` is a `std::error::Error`.
 
 ## Put two lists together
 
@@ -90,29 +90,30 @@ What to put where decides how good the result is:
 | `Part` | Some of the entries with the number add up, others with it are left over | Is it these? |
 | `Group` | Several on both sides, only all together they agree | Book them together? |
 | `Amount` | The numbers agree, the amounts do not. There is one way, with all of them; `difference` says how much is missing (below nought) or too much | A discount, a fee, a part, a mistake? |
-| `NoNumber` | Only amount and day agree, or the entries of one party add up | Is it this one? |
+| `NoNumber` | No number in common: only amount and day agree, or the entries of one party add up, within `days`, too | Is it this one? |
 
 ## How it decides
 
 | Question | Rule |
 | --- | --- |
-| In what order | 1. A number and the same amount: one with one, or one with **all** that have its number together. 2. The same with `difference`. 3. One with some of those that have its number: `Part`. 4. Whatever still shares a number: `Group` or `Amount`. 5. No number: `NoNumber`. What a step has settled is out of the way of the next |
+| In what order | 1. A number and the same amount: one with one, or one with **all** that have its number together. 2. The same with `difference`. 3. One with some of those that have its number: `Part`. 4. Whatever still shares a number: `Group` or `Amount`. If a text names the invoices of 100.00 and 50.00 and 100.00 were paid, that is step 1 with the first of them, and certain 5. No number in common, though each may have its own: `NoNumber`. What one step has put together is no longer there for the next |
 | When is it certain | In steps 1 and 2 only, and only if none of its entries could go with another. When something is settled, others may become certain: this is repeated until nothing changes |
 | The same number of alike ones on both sides, each fitting each | Certain, as one match of all: whichever is which, together they are right |
 | When are numbers the same | Large or small letters, wide letters of Chinese, everything but letters and digits, and noughts in front of plain digits do not count: `RE-2026/0815`, `re 2026 0815` |
-| When is a number in a text | If it stands there whole: `4711` is not in `47110`, `4711A` or `4.711,50`, but in `Rg4711/12`. Of numbers in each other the longest counts. Shorter than `least` they are not looked for; broken by a space between digits only from 8 on. In a text only numbers of the other list are found, so two texts have nothing in common |
+| When is a number in a text | If it stands there whole: `4711` is not in `47110`, `4711A` or `4.711,50`, but in `Rg4711/12`. Of numbers in each other the longest counts. Shorter than `least` they are not looked for; broken by a space between two digits only if it has 8 letters and digits or more: `4711 0815`. In a text only numbers of the other list are found, so two texts have nothing in common |
+| Several in short | `RE-26-1001, 1002 and 1003` and `RE-26-1001/1002` name all of them: three digits or more behind a number stand for its last ones, with nothing but signs and one word for "and" between them (English, German, Dutch, French, Spanish, Portuguese, Italian, Polish, Scandinavian, Chinese) |
 | Which numbers name nobody | Those that would make more than 100,000 pairs by themselves: most of all entries have them, as a customer number does |
 | `difference` | Between two entries only. Several have to add up to the last cent |
 | Same party | Written alike, as with numbers. Of several `NoNumber` ways, those of the same party are preferred to all others |
 | Nought | An amount of 0 goes with another of the same number, but is never part of a sum and never found without a number |
-| Two that cancel each other | Are never put into a sum in which they could be left out |
+| 50.00 and -50.00 | Are not added to a sum that is right without them |
 
-`Rules`, all with a usual value (`Rules::default()`):
+`Rules`, all with a usual value: `Rules { difference: 200, ..Rules::default() }`.
 
 | Field | Usual | |
 | --- | --- | --- |
-| `difference: i64` | 0 | So much two amounts may differ if a number says they belong together. For discounts and fees take the most they are, and look at `Match::difference` |
-| `days: u32` | 5 | Days between two entries without a number, at most |
+| `difference: i64` | 0 | In the smallest unit, whatever the currency: 200 are 2.00 EUR and 200 JPY. So much two amounts may differ if a number says they belong together. For discounts and fees take the most they are, and look at `Match::difference` |
+| `days: u32` | 5 | Days between two entries that have no number in common, at most |
 | `least: usize` | 4 | Letters and digits of a number so that it is looked for in texts |
 | `parts: usize` | 5 | How many entries at most make up one in steps 3 and 5; 12 at most |
 | `among: usize` | 40 | Out of how many; if there are more, no sums are tried; 1000 at most |
@@ -137,7 +138,7 @@ assert_eq!((&found[0].entries[..], found[0].numbers[0].as_str(), found[0].days),
 # Ok::<(), reconcile::Error>(())
 ```
 
-Two may be the same if amount and currency agree and they have a number in common; or, if one of them has no number, a party in common and `Rules::days` between them at most. With different numbers they never are: a rent is paid every month. It returns `Vec<Twice { entries: Vec<usize>, numbers: Vec<String>, parties: Vec<String>, days: u32 }>`: `numbers` and `parties` are those all of them have. Amounts of 0 are left out. Of `Rules` it uses `days`, `entries` and `letters`.
+Two may be the same if amount and currency agree and they have a number in common; or, if one of them has no number, a party in common and `Rules::days` between them at most. With different numbers they never are: a rent is paid every month. One without a number that could be either of two goes with the nearest day. It returns `Vec<Twice { entries: Vec<usize>, numbers: Vec<String>, parties: Vec<String>, days: u32 }>`: `numbers` and `parties` are those all of them have. Amounts of 0 are left out. Of `Rules` it uses `days`, `entries` and `letters`.
 
 ## Read a bank statement
 
@@ -162,9 +163,9 @@ assert_eq!(entries[0].texts, ["RE-2026-0815"]);
 # Ok::<(), reconcile::Error>(())
 ```
 
-What a file is `statements` sees by itself. It returns `Vec<Statement>`, one for each account and day in the file; the messages of one MT940 statement are put together.
+What a file is `statements` sees by itself. It returns `Vec<Statement>`, one for each statement in the file; the messages of one MT940 statement are put together.
 
-`Statement { account: String, currency: String, number: String, opening: Option<i64>, closing: Option<i64>, lines: Vec<Line> }`. `adds_up() -> Option<bool>` leaves out what is pending, and is `None` if one of the balances is not there: camt.052, camt.054 and MT942 mostly have none.
+`number` is what the bank numbers them by, if it does. `Statement { account: String, currency: String, number: String, opening: Option<i64>, closing: Option<i64>, lines: Vec<Line> }`. `adds_up() -> Option<bool>` leaves out what is pending, and is `None` if one of the balances is not there: camt.052, camt.054 and MT942 mostly have none.
 
 | Field of `Line` | |
 | --- | --- |
@@ -178,11 +179,13 @@ What a file is `statements` sees by itself. It returns `Vec<Statement>`, one for
 | `sort: String` | What the bank calls it: `PMNT/RCDT/ESCT`, `166`, `NTRF` |
 | `parts: Vec<Line>` | The payments of a collective booking, if the file says how much each is and they add up; else empty |
 
-`Statement::payments() -> Vec<&Line>` are all lines, with `parts` instead of those that have some. If you have to come back from a place in `entries` to the line, keep that list.
+`Statement::payments() -> Vec<&Line>` are all lines, with `parts` instead of those that have some. `Line::entry(day)` takes the day it was booked, else that from which it counts, else `day`; `numbers` and `texts` as they are, `party` and `name` as `parties`. If you have to come back from a place in `entries` to the line, keep that list.
 
-MT940 has no fixed form for its texts. Understood are that of German banks (`?20…`, `EREF+`, `SVWZ+`), and that with codes between slashes (`/EREF/…/REMI/…`), as in the Netherlands; anything else becomes one text. Amounts and days of the 33 example files are the same as the Python library `mt-940` reads, but for one line taken back, whose sign it has the wrong way round.
+MT940 has no fixed form for its texts. Understood are that of German banks (`?20…`, `EREF+`, `SVWZ+`), and that with codes between slashes (`/EREF/…/REMI/…`), as in the Netherlands; anything else becomes one text. **Look at `adds_up()` before you book:** XML that breaks off is always seen, MT940 almost always, but a digit missing at the very end only makes it `Some(false)`, and MT942 has no end to be missed.
 
-`units("12.5", "EUR") -> Option<i64>` makes 1250 of a decimal, with `.` or `,` and nothing between thousands; `None` if it is none or finer than the currency. `decimals("JPY") -> u32` is 0: the digits behind the point by ISO 4217.
+Amounts and days of 32 example files are the same as the Python library `mt-940` reads, but for one line taken back, whose sign it has the wrong way round.
+
+`units("12.5", "EUR") -> Option<i64>` makes 1250 of a decimal, with `.` or `,` and nothing between thousands; `None` if it is none or finer than the currency. A sign in front may be there, a digit before the point must. `decimals("JPY") -> u32` is 0: the digits behind the point by ISO 4217, and 2 for what it does not know.
 
 ## Errors
 
@@ -194,7 +197,7 @@ MT940 has no fixed form for its texts. Understood are that of German banks (`?20
 | `bad_currency` | `BadCurrency(Side, usize)` | Not three capital letters: `Side::Left` or `Side::Right`, and the place in the list. `duplicates` says `Left` | Fix the entry |
 | `bad_rules` | `BadRules(&'static str)` | `difference` below 0, `least` or `ways` 0, `parts` above 12, `among` above 1000: the name of the field | Fix the call |
 | `unknown_format` | `UnknownFormat` | `statements`: neither camt nor MT940 | Ask for another file |
-| `damaged` | `Damaged(usize)` | `statements`: it breaks off, or holds an amount, a day or a sign that cannot be; at which byte | Fetch it again; nothing of it is returned |
+| `damaged` | `Damaged(usize)` | `statements`: it breaks off, or holds an amount, a day or a sign that cannot be; at which byte the line or element begins, or where what is missing should be | Fetch it again; nothing of it is returned |
 
 ## Limits
 
@@ -224,7 +227,7 @@ It uses one core and starts no threads; give long lists to a background task.
 | XML | quick-xml | Used |
 | | recon-kit 0.2 | One with one only, by amount and day alone, which it calls exact: numbers in texts are not looked at |
 | camt | sepa 0.12 | Made for payment files, very complete; of 28 example files of banks it reads 21 (it wants the namespace, and no older versions), and 32 MB at most. This crate reads all 28 |
-| MT940 | mt940 1.1 | As strict as the book, which banks are not: of 33 example files of banks it reads 15. This crate reads all 33 |
+| MT940 | mt940 1.1 | As strict as the book, which banks are not: of 33 example files of banks it reads 15. This crate reads all but one, which has no closing balance |
 
 ## Licence
 

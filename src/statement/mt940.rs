@@ -33,7 +33,8 @@ pub(super) fn read(file: &str, most: usize) -> Result<Vec<Statement>, Error> {
         }
         message.push(field);
         if all.peek().is_none_or(|f| f.tag == "20") {
-            let (statement, begins, ends) = one(&message)?;
+            let end = all.peek().map_or(file.len(), |f| f.at);
+            let (statement, begins, ends) = one(&message, end)?;
             message.clear();
             match out.last_mut() {
                 Some(last)
@@ -96,8 +97,8 @@ fn tagged(line: &str) -> Option<(&str, &str)> {
     TAGS.contains(&tag).then_some((tag, text))
 }
 
-/// One message; whether a statement begins and whether it ends with it.
-fn one(fields: &[Field<'_>]) -> Result<(Statement, bool, bool), Error> {
+/// One message, and where it ends; whether a statement begins and whether it ends with it.
+fn one(fields: &[Field<'_>], end: usize) -> Result<(Statement, bool, bool), Error> {
     let mut statement = Statement::default();
     let (mut begins, mut ends) = (true, true);
     let mut before = "";
@@ -146,6 +147,10 @@ fn one(fields: &[Field<'_>]) -> Result<(Statement, bool, bool), Error> {
         }
         before = field.tag;
     }
+    // What says how much there was says how much there is: else the rest is missing.
+    if statement.opening.is_some() && statement.closing.is_none() {
+        return Err(Error::Damaged(end));
+    }
     if statement.currency.is_empty() || !statement.currency.bytes().all(|b| b.is_ascii_uppercase())
     {
         return Err(Error::Damaged(fields.first().map_or(0, |f| f.at)));
@@ -157,7 +162,12 @@ fn one(fields: &[Field<'_>]) -> Result<(Statement, bool, bool), Error> {
 fn balance(text: &str) -> Option<(i64, String)> {
     let currency = text.get(7..10)?;
     day(text.get(1..7)?)?;
-    let amount = units(text.get(10..)?.trim(), currency)?;
+    let amount = text.get(10..)?.trim();
+    // There always is a comma: without one it breaks off.
+    if !amount.contains(',') || amount.contains(['.', '-', '+']) {
+        return None;
+    }
+    let amount = units(amount, currency)?;
     match text.get(..1)? {
         "C" => Some((amount, currency.to_owned())),
         "D" => Some((-amount, currency.to_owned())),
@@ -200,10 +210,8 @@ fn booked(field: &Field<'_>, currency: &str) -> Option<Line> {
         let (month, date) = (short.get(..2)?.parse().ok()?, short.get(2..)?.parse().ok()?);
         let years = [valued.year(), valued.year() - 1, valued.year() + 1];
         let near = |d: &Date| crate::matching::days(*d).abs_diff(crate::matching::days(valued));
-        booked = years
-            .into_iter()
-            .filter_map(|y| dated(y, month, date))
-            .min_by_key(near);
+        let all = years.into_iter().filter_map(|y| dated(y, month, date));
+        booked = Some(all.min_by_key(near)?);
         rest = rest.get(4..)?;
     }
     // Taken back: what came in goes out. Expected: E.
@@ -223,6 +231,10 @@ fn booked(field: &Field<'_>, currency: &str) -> Option<Line> {
         .unwrap_or(rest);
     let end = rest.find(|c: char| !c.is_ascii_digit() && c != ',')?;
     let (amount, rest) = rest.split_at_checked(end)?;
+    // The sort of booking follows directly.
+    if !rest.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return None;
+    }
     let amount = units(amount, currency)?;
     let mut line = Line {
         amount: if comes { amount } else { -amount },

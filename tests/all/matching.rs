@@ -529,3 +529,52 @@ fn when_the_steps_are_used_up_nothing_is_guessed() {
         assert_eq!(out.cut, steps < 4, "{steps}");
     }
 }
+
+/// One without a number may be either of two: it never makes them one.
+#[test]
+fn different_numbers_are_never_twice() {
+    let bill = |number: &str, day| Entry {
+        amount: 80_00,
+        currency: "EUR".into(),
+        date: jiff::civil::date(2026, 12, day),
+        numbers: (!number.is_empty())
+            .then(|| number.to_owned())
+            .into_iter()
+            .collect(),
+        texts: vec![],
+        parties: vec!["Tank AG".into()],
+    };
+    let twice = |list: &[Entry]| -> Vec<Vec<usize>> {
+        let found = duplicates(list, &Rules::default()).unwrap();
+        found.into_iter().map(|t| t.entries).collect()
+    };
+    let list = [bill("A-1", 1), bill("", 3), bill("A-2", 4)];
+    assert_eq!(twice(&list), [[1, 2]]);
+    let list = [bill("A-2", 4), bill("", 3), bill("A-1", 1), bill("a 1", 28)];
+    assert_eq!(twice(&list), [[0, 1], [2, 3]]);
+    // On one day it is the same whoever comes first.
+    let one = [bill("A-1", 1), bill("A-2", 1), bill("", 1)];
+    let other = [bill("", 1), bill("A-2", 1), bill("A-1", 1)];
+    assert_eq!(twice(&one), [[0, 2]]);
+    assert_eq!(twice(&other), [[0, 2]]);
+}
+
+/// What people write when they pay several at once.
+#[test]
+fn several_invoices_in_short() {
+    let entry = |amount, number: &str, text: &str| Entry {
+        amount,
+        currency: "EUR".into(),
+        date: jiff::civil::date(2026, 12, 1),
+        numbers: vec![number.into()],
+        texts: vec![text.into()],
+        parties: vec![],
+    };
+    let left = [
+        entry(119_000, "RE-26-1001", ""),
+        entry(25_050, "RE-26-1002", ""),
+    ];
+    let right = [entry(144_050, "B1", "RE-26-1001 und 1002 Alpha")];
+    let out = usual(&left, &right);
+    assert_eq!(pairs(&out.matched), [(vec![0, 1], vec![0])]);
+}

@@ -58,6 +58,11 @@ const BROKEN: usize = 8;
 /// So many pieces a number has at most: `RE-2026/08-0015` has four.
 const PIECES: usize = 8;
 
+/// What stands between numbers of which the others are shortened: "and" of several languages, and "number".
+const AND: [&str; 16] = [
+    "AND", "UND", "U", "ET", "Y", "E", "EN", "I", "OG", "OCH", "JA", "A", "NR", "NO", "和", "及",
+];
+
 /// A piece of a text: letters only or digits only.
 struct Piece {
     from: usize,
@@ -152,11 +157,75 @@ impl Keys {
                 }
             }
         }
+        let mut covered = vec![false; pieces.len()];
+        for (from, to, _) in &found {
+            covered
+                .iter_mut()
+                .take(to + 1)
+                .skip(*from)
+                .for_each(|c| *c = true);
+        }
         for (from, to, place) in &found {
             // `AB 4711` says nothing of `4711` if there is an `AB4711`.
             let inside =
                 |(f, t, _): &(usize, usize, u32)| f <= from && to <= t && (f, t) != (from, to);
             if !found.iter().any(inside) {
+                out.push(*place);
+                self.go_on(currency, &letters, &pieces, &covered, (*from, *to), out);
+            }
+        }
+    }
+
+    /// `RE-26-1001, 1002 and 1003`: digits behind a number that stand for its last ones.
+    fn go_on(
+        &self,
+        currency: u32,
+        letters: &str,
+        pieces: &[Piece],
+        covered: &[bool],
+        (from, to): (usize, usize),
+        out: &mut Vec<u32>,
+    ) {
+        let (Some(first), Some(last)) = (pieces.get(from), pieces.get(to)) else {
+            return;
+        };
+        let Some(whole) = letters.get(first.from..last.to) else {
+            return;
+        };
+        let mut word = false;
+        for (n, piece) in pieces.iter().enumerate().skip(to + 1) {
+            let long = piece.to - piece.from;
+            if covered.get(n) != Some(&false) || piece.cents {
+                return;
+            }
+            if !piece.digits {
+                // One word between them. Any short one will not do: `Tel. 030`, `vom 2026`.
+                let said = letters.get(piece.from..piece.to).unwrap_or("");
+                if word || !AND.contains(&said) {
+                    return;
+                }
+                word = true;
+                continue;
+            }
+            let glued = pieces
+                .get(n + 1)
+                .is_some_and(|p| p.before == Gap::None || p.cents);
+            // Two digits are as likely a day.
+            if piece.before == Gap::None || glued || long < 3 || long >= whole.len() {
+                return;
+            }
+            word = false;
+            let Some((front, tail)) = whole.split_at_checked(whole.len() - long) else {
+                return;
+            };
+            if !tail.bytes().all(|b| b.is_ascii_digit()) {
+                return;
+            }
+            let Some(digits) = letters.get(piece.from..piece.to) else {
+                return;
+            };
+            let number = format!("{front}{digits}");
+            if let Some(place) = self.all.get(&(currency, short(&number).to_owned())) {
                 out.push(*place);
             }
         }
@@ -237,6 +306,35 @@ mod tests {
             found(&["订单2026081"], "付款 订单2026081 谢谢"),
             ["订单2026081"]
         );
+    }
+
+    #[test]
+    fn numbers_may_go_on_with_their_last_digits() {
+        let all = [
+            "RE-26-1001",
+            "RE-26-1002",
+            "RE-26-1003",
+            "RE-26-2026",
+            "RE-26-1012",
+        ];
+        for text in [
+            "RE-26-1001, 1002 und 1003",
+            "RE-26-1001/1002/1003",
+            "RE 26 1001 + 002 + 003",
+            "RE261001 & 1002, RE-26-1003",
+        ] {
+            assert_eq!(found(&all, text), all[..3], "{text}");
+        }
+        for text in [
+            "RE-26-1001 vom 01.12.2026",
+            "RE-26-1001 EUR 1002,00",
+            "RE-26-1001 Tel. 1002",
+            "RE-26-1001 1002A",
+            "RE-26-1001 of customer 1002",
+            "RE-26-1001 12",
+        ] {
+            assert_eq!(found(&all, text), all[..1], "{text}");
+        }
     }
 
     #[test]

@@ -47,15 +47,20 @@ impl Node {
             .unwrap_or("")
     }
 
-    fn day(&self, path: &str) -> Option<Date> {
-        let node = self.at(path)?;
-        node.first(&["Dt", "DtTm"]).get(..10)?.parse().ok()
+    /// The day there, if one is said; None if it is no day.
+    fn day(&self, path: &str) -> Option<Option<Date>> {
+        let text = self.at(path).map_or("", |n| n.first(&["Dt", "DtTm"]));
+        if text.is_empty() {
+            return Some(None);
+        }
+        Some(Some(text.get(..10)?.parse().ok()?))
     }
 
     /// An amount and its currency, without which way it went.
     fn money(&self, path: &str) -> Option<(i64, &str)> {
         let node = self.at(path)?;
-        Some((units(node.text.trim(), &node.currency)?, &node.currency))
+        let amount = units(node.text.trim(), &node.currency)?;
+        (amount >= 0).then_some((amount, node.currency.as_str()))
     }
 }
 
@@ -221,8 +226,8 @@ fn entry(node: &Node) -> Option<Line> {
     let mut line = Line {
         amount: if out { -amount } else { amount },
         currency: currency.to_owned(),
-        booked: node.day("BookgDt"),
-        valued: node.day("ValDt"),
+        booked: node.day("BookgDt")?,
+        valued: node.day("ValDt")?,
         pending: matches!(node.first(&["Sts/Cd", "Sts"]), "PDNG" | "FUTR"),
         reversal: node.said("RvslInd") == "true" || node.said("RvslInd") == "1",
         sort: sort(node),

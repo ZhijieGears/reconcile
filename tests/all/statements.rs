@@ -370,3 +370,33 @@ fn what_banks_do_is_understood() {
         ("EUR", None)
     );
 }
+
+/// What breaks off or was damaged on the way is never read as if it were whole.
+#[test]
+fn damaged_files_are_not_read() {
+    let file = ":20:X\n:25:DE1\n:28C:1/1\n:60F:C261201EUR10,00\n\
+:61:2612021202C1440,50NTRFNONREF\n:86:text\n:62F:C261202EUR1450,50\n-\n";
+    assert!(statements(file.as_bytes(), 9).is_ok());
+    for end in 6..file.len() - 5 {
+        let part = &file[..end];
+        if part.ends_with("EUR1450,") || part.ends_with("EUR1450,5") {
+            // Nothing says that a digit is missing, but it does not add up or is the same.
+            continue;
+        }
+        assert!(statements(part.as_bytes(), 9).is_err(), "{part}");
+    }
+    for (from, to) in [
+        ("1440,50N", "14x0,50N"),
+        ("1440,50N", "14 40,50N"),
+        ("1440,50N", "1440.50N"),
+        ("1440,50N", "1440,5xN"),
+        ("2612021202", "2612021341"),
+        ("2612021202", "2613021202"),
+        ("EUR10,00", "EUR10.00"),
+        ("EUR10,00", "EUR-10,00"),
+        ("60F:C", "60F:X"),
+    ] {
+        let bad = file.replace(from, to);
+        assert!(statements(bad.as_bytes(), 9).is_err(), "{to}");
+    }
+}
