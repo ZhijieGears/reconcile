@@ -1,0 +1,36 @@
+[package]
+name = "reconcile"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Two lists of payments, orders or invoices put together, and bank statements read"
+repository = "https://github.com/ZhijieGears/reconcile"
+publish = false
+
+[features]
+# Reads bank statements: camt.052, camt.053, camt.054, MT940 and MT942.
+statements = ["dep:quick-xml"]
+
+[dependencies]
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+quick-xml = { version = "0.43", optional = true }
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+expect_used = "warn"
+panic = "warn"
+unwrap_used = "warn"
+indexing_slicing = "warn"
+allow_attributes_without_reason = "warn"
+
+[profile.release]
+debug = "line-tables-only"
