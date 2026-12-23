@@ -62,6 +62,7 @@ fn number_and_amount_together_are_certain() {
                 right: vec![1],
                 numbers: vec!["RE-2026-0815".into()],
                 parties: vec!["DE89370400440532013000".into()],
+                strangers: false,
                 days: 2,
                 difference: Some(0),
                 names: vec![],
@@ -72,6 +73,7 @@ fn number_and_amount_together_are_certain() {
                 right: vec![0],
                 numbers: vec!["RE-2026-0816".into()],
                 parties: vec![],
+                strangers: false,
                 days: 40,
                 difference: Some(0),
                 names: vec![],
@@ -112,7 +114,7 @@ fn a_cent_off_is_not_the_same_unless_it_may_be() {
 }
 
 #[test]
-fn the_exact_one_goes_before_the_near_one() {
+fn the_exact_one_is_not_certain_beside_a_near_one() {
     let left = [entry(1000, 0, &["A-1001"], &[], &[])];
     let right = [
         entry(999, 0, &["A-1001"], &[], &[]),
@@ -123,10 +125,10 @@ fn the_exact_one_goes_before_the_near_one() {
         ..Rules::default()
     };
     let out = reconcile(&left, &right, &rules).unwrap();
-    assert_eq!(
-        (pairs(&out.matched), out.right),
-        (vec![(vec![0], vec![1])], vec![0])
-    );
+    assert_eq!(out.matched, []);
+    // Both would settle it: which of them did, nobody can tell. The exact one is told first.
+    let ways = vec![(vec![0], vec![1]), (vec![0], vec![0])];
+    assert_eq!(doubts(&out), [(Doubt::Several, ways)]);
 }
 
 #[test]

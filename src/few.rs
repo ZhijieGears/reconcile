@@ -43,6 +43,21 @@ impl Few {
         }
     }
 
+    /// Puts one into a list in order, if it is not there.
+    pub fn insert(&mut self, one: u32) {
+        if !self.contains_sorted(one) {
+            let mut all = self.to_vec();
+            all.push(one);
+            all.sort_unstable();
+            *self = all.into();
+        }
+    }
+
+    /// Whether it is in a list that is in order.
+    pub fn contains_sorted(&self, one: u32) -> bool {
+        self.binary_search(&one).is_ok()
+    }
+
     pub fn retain(&mut self, keep: impl Fn(u32) -> bool) {
         match self {
             Self::Here(count, list) => {

@@ -40,7 +40,7 @@ pub struct Discount {
 /// What is kept back from a payment: by a card company, a marketplace, a bank.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fee {
-    /// For amounts of this currency.
+    /// The currency it is reckoned in. If something is sold in one and paid out in another by a [`Rate`], a fee in that of the sale is taken before it is changed, one in that of the payout behind it.
     pub currency: String,
     /// So much for each payment, in the smallest unit.
     pub fixed: i64,
@@ -70,12 +70,16 @@ pub struct Rules {
     pub fees: Vec<Fee>,
     /// What other currencies are worth.
     pub rates: Vec<Rate>,
-    /// Whether less than what is asked for is certain, too, if the number says for what it is: the rest stays open.
+    /// Whether less than what is asked for is certain, too, if the number says for what it is, it is a twentieth at least, and nothing else explains it: the rest stays open.
     pub partial: bool,
     /// Whether the same party with the same amount is certain without a number, if there is no other such.
     pub party: bool,
+    /// Whether somebody else may pay: number and amount are certain, too, if both sides have a name and these are clearly not the same.
+    pub strangers: bool,
     /// Days between two entries that no number puts together, at most. If a number does, the days do not matter.
     pub days: u32,
+    /// The same for two of the same party with the same amount, which are only proposed: as long as an invoice may stay open.
+    pub party_days: u32,
     /// Letters and digits a number needs so that it is looked for in texts.
     pub least: usize,
     /// How many entries at most are tried together for one, if not all that have its number add up.
@@ -100,7 +104,9 @@ impl Default for Rules {
             rates: Vec::new(),
             partial: false,
             party: false,
+            strangers: false,
             days: 5,
+            party_days: 60,
             least: 4,
             parts: 5,
             among: 40,
@@ -162,9 +168,11 @@ pub struct Match {
     pub parties: Vec<String>,
     /// Names that are written differently and may mean the same: of the first list and of the second. A hint, no proof.
     pub names: Vec<(String, String)>,
+    /// Both sides have a name, and none is like one of the other: somebody else paid, or the number is wrong.
+    pub strangers: bool,
     /// Days from the first to the last.
     pub days: u32,
-    /// The total of the second list less that of the first, in the currency of the first. None if they are in different currencies of which nobody said what they are worth.
+    /// The total of the second list less that of the first, in the currency of the first; for [`returned`](crate::returned()) with the sign of the second list turned: so much more was taken back. None if they are in different currencies of which nobody said what they are worth.
     pub difference: Option<i64>,
     /// Of what the difference is made: together they are the difference. Empty if there is none, or nobody knows why.
     pub why: Vec<(Kind, i64)>,
@@ -175,6 +183,12 @@ pub struct Match {
 pub enum Doubt {
     /// Numbers and amounts agree, in several ways.
     Several,
+    /// They agree in one way, but both sides have a name, and these are clearly not the same.
+    Party,
+    /// The amounts agree, but what stands in the text may be no such number: a day, a post code, an amount, the number of something else that goes on behind it.
+    Number,
+    /// They agree, but with the same number something went back, too.
+    Back,
     /// Some of the entries with the number add up, others are left.
     Part,
     /// Several on both sides, which only all together agree.
@@ -192,6 +206,9 @@ impl Doubt {
     pub fn code(self) -> &'static str {
         match self {
             Self::Several => "several",
+            Self::Party => "party",
+            Self::Number => "number",
+            Self::Back => "back",
             Self::Part => "part",
             Self::Group => "group",
             Self::Amount => "amount",

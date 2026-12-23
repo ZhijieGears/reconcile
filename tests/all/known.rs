@@ -291,7 +291,8 @@ fn differing(dice: &mut Dice, count: usize) -> (Of, Of, [usize; 5]) {
         match kind {
             0 => paid.amount -= two,
             1 => paid.amount -= (amount * 14 + 500) / 1000 + 25,
-            2 => paid.amount = 1 + dice.next(amount as usize / 2) as i64,
+            // Next to nothing would not be certain.
+            2 => paid.amount = amount / 10 + 1 + dice.next(amount as usize / 3) as i64,
             3 => {
                 paid.currency = "USD".into();
                 paid.amount = amount * (10_700 + dice.next(200) as i64) / 10_000;

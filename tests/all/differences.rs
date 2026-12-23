@@ -327,14 +327,16 @@ fn the_wrong_number_with_the_right_amount() {
     let right = [paid(5_000, 5, "RE-1001")];
     let (matched, unsure) = run(&left, &right, &Rules::default());
     assert_eq!(matched, []);
+    // The number says one, the exact amount the other: the latter goes first.
     let ways = vec![
-        (vec![0], vec![0], Some(-5_000), vec![]),
         (vec![1], vec![0], Some(0), vec![]),
+        (vec![0], vec![0], Some(-5_000), vec![]),
     ];
     assert_eq!(unsure, [(Doubt::Amount, ways)]);
     // Not even a rule makes the wrong number right then.
     let rules = Rules {
         difference: 5_000,
+        strangers: true,
         ..Rules::default()
     };
     assert_eq!(run(&left, &right, &rules).0, []);

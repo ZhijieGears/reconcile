@@ -55,6 +55,41 @@ pub(crate) struct Fit {
     pub why: Vec<(Kind, i64)>,
 }
 
+/// What makes an amount less, or more: a discount and a fee, as they count in a difference.
+#[derive(Clone, Copy, Default)]
+struct Net {
+    discount: i64,
+    fee: i64,
+}
+
+impl Net {
+    fn by(&self) -> i64 {
+        self.discount + self.fee
+    }
+
+    /// Of what a difference is made; `rest` is what the remainder is called.
+    fn fit(&self, difference: i64, rest: Kind) -> Fit {
+        let all = [
+            (Kind::Discount, self.discount),
+            (Kind::Fee, self.fee),
+            (rest, difference - self.by()),
+        ];
+        Fit {
+            difference,
+            why: all.into_iter().filter(|(_, d)| *d != 0).collect(),
+        }
+    }
+}
+
+/// Which discount and fee are looked at, for each of several alike.
+#[derive(Clone, Copy)]
+struct Term<'a> {
+    /// The largest that is open.
+    discount: bool,
+    /// So much for each, a share, how it is rounded, and which way it goes for money that goes the other way.
+    fee: Option<(i64, &'a Decimal, Rounding, i64)>,
+}
+
 /// What the rules say about amounts.
 pub(crate) struct Fits {
     /// By currency: for each payment, and the share of 100.
@@ -68,15 +103,17 @@ pub(crate) struct Fits {
     back: bool,
 }
 
+type Rounding = fn(i128, i128) -> i128;
+
 /// How a fee is rounded: always down, always up, to the nearest.
-const ROUNDINGS: [fn(i128, i128) -> i128; 3] = [
+const ROUNDINGS: [Rounding; 3] = [
     |over, under| over / under,
     |over, under| (over + under - 1) / under,
     round,
 ];
 
 /// So much for each, and a share.
-fn fee(amount: i64, fixed: i64, share: Decimal, by: fn(i128, i128) -> i128) -> i64 {
+fn fee(amount: i64, fixed: i64, share: Decimal, by: Rounding) -> i64 {
     let size = i128::from(amount.unsigned_abs());
     // A share of 100 is not more than all.
     i64::try_from(by(size * share.digits, 100 * share.under())).unwrap_or(0) + fixed
@@ -157,9 +194,8 @@ impl Fits {
         Some((i64::try_from(worth).ok()?, *off))
     }
 
-    /// What could have been kept back from an amount, by each fee and way to round.
-    fn kept(&self, money: &Money) -> impl Iterator<Item = i64> {
-        let (amount, currency) = (money.amount, money.currency);
+    /// What could have been kept back from an amount of this currency, by each fee and way to round.
+    fn kept(&self, amount: i64, currency: u32) -> impl Iterator<Item = i64> {
         let mine = self.fees.iter().filter(move |f| f.0 == currency);
         let all = mine.flat_map(move |(_, fixed, share)| {
             let each = ROUNDINGS.iter();
@@ -168,16 +204,57 @@ impl Fits {
         all.filter(|f| *f > 0)
     }
 
+    /// What may come instead of an amount in its own currency: it, less a discount, less a fee, less both. Discounts that are open on that day, or all.
+    fn nets(&self, money: &Money, day: Option<i32>) -> Vec<Net> {
+        let open = |(until, _): &&(i32, i64)| !self.back && day.is_none_or(|day| day <= *until);
+        let discounts = money.discounts().iter().filter(open);
+        let discounts = discounts.map(|(_, d)| less(money.amount, *d));
+        let mut all: Vec<Net> = [0]
+            .into_iter()
+            .chain(discounts)
+            .map(|discount| Net { discount, fee: 0 })
+            .collect();
+        for n in 0..all.len() {
+            let Some(discount) = all.get(n).map(|n| n.discount) else {
+                break;
+            };
+            let kept = self.kept(money.amount + discount, money.currency);
+            all.extend(kept.map(|f| Net {
+                discount,
+                fee: self.cost(f),
+            }));
+        }
+        // What needs the fewest reasons first.
+        all.sort_by_key(|n| {
+            (
+                usize::from(n.discount != 0) + usize::from(n.fee != 0),
+                n.fee != 0,
+            )
+        });
+        all
+    }
+
     /// Amounts that would agree with this one by a discount or a fee, whenever they were paid.
     pub fn usual(&self, left: &Money) -> Vec<i64> {
-        let discounts = left.discounts().iter().filter(|_| !self.back);
-        let discounts = discounts.map(|(_, d)| less(left.amount, *d));
-        let all = discounts.chain(self.kept(left).map(|f| self.cost(f)));
-        let mut all: Vec<i64> = all.map(|by| left.amount + by).collect();
+        let nets = self.nets(left, None);
+        let mut all: Vec<i64> = nets.iter().skip(1).map(|n| left.amount + n.by()).collect();
         all.sort_unstable();
         all.dedup();
         all.retain(|a| *a != 0);
         all
+    }
+
+    /// What an amount is less each of its discounts, whenever they were open.
+    pub fn discounted(&self, money: &Money) -> Vec<i64> {
+        let all = money.discounts().iter().filter(|_| !self.back);
+        all.map(|(_, d)| money.amount + less(money.amount, *d))
+            .collect()
+    }
+
+    /// What it is less the largest that is open on that day.
+    pub fn discounted_on(&self, money: &Money, day: i32) -> i64 {
+        let discount = if self.back { 0 } else { money.discount(day) };
+        money.amount + less(money.amount, discount)
     }
 
     /// What a fee makes of a difference: less comes in, more goes out. What takes something back takes it, too.
@@ -197,70 +274,166 @@ impl Fits {
         if level == Level::Exact {
             return None;
         }
-        let open = left
-            .discounts()
-            .iter()
-            .filter(|(until, _)| right.day <= *until);
-        let discounts = open
-            .filter(|_| !self.back)
-            .map(|(_, d)| (Kind::Discount, less(left.amount, *d)));
-        let fees = self.kept(left).map(|f| (Kind::Fee, self.cost(f)));
-        let usual = discounts.chain(fees);
-        if level == Level::Usual {
-            let mut usual = usual;
-            let why = usual.find(|(_, d)| *d == difference)?;
-            return Some(Fit {
-                difference,
-                why: vec![why],
-            });
-        }
-        let nothing = [(Kind::Small, 0)];
-        let near = nothing.into_iter().chain(usual);
-        let (kind, by) = near.min_by_key(|(_, d)| (difference - d).unsigned_abs())?;
-        let rest = difference - by;
-        if rest.unsigned_abs() > self.near.unsigned_abs() {
+        let nets = self.nets(left, Some(right.day));
+        let apart = |net: &Net| (difference - net.by()).unsigned_abs();
+        let net = if level == Level::Usual {
+            nets.iter().find(|n| apart(n) == 0)?
+        } else {
+            nets.iter().min_by_key(|n| apart(n))?
+        };
+        if apart(net) > self.near.unsigned_abs() && apart(net) != 0 {
             return None;
         }
-        let why = [(kind, by), (Kind::Small, rest)];
-        Some(Fit {
-            difference,
-            why: why.into_iter().filter(|(_, d)| *d != 0).collect(),
-        })
+        Some(net.fit(difference, Kind::Small))
     }
 
-    fn abroad(&self, left: &Money, right: &Money, level: Level) -> Option<Fit> {
-        let said = |a: &Money, b: &Money| {
+    /// Whether somebody said how much an amount is in the currency of the other, and whether it is that. None if nobody did.
+    fn said(a: &Money, b: &Money) -> Option<bool> {
+        let of = |a: &Money, b: &Money| {
             let mut same = a.also().iter().filter(|(c, _)| *c == b.currency);
             // Several of one currency: before and after a fee.
             let any = same.clone().next().is_some();
             any.then(|| same.any(|(_, amount)| *amount == b.amount))
         };
-        match (said(left, right), said(right, left)) {
-            (None, None) => {}
-            (Some(true), _) | (_, Some(true)) => return Some(Fit::default()),
-            // It is known how much it is, and it is something else: no rate makes that good.
-            _ => return None,
+        match (of(a, b), of(b, a)) {
+            (None, None) => None,
+            (one, two) => Some(one == Some(true) || two == Some(true)),
+        }
+    }
+
+    /// The same if each of several says how much it is.
+    fn each_said(one: &Money, many: &[&Money]) -> Option<bool> {
+        let of = |money: &Money, n: usize| {
+            let mut same = money.also().iter().filter(|(c, _)| *c == one.currency);
+            same.nth(n).map(|(_, amount)| *amount)
+        };
+        // Those that are said at the same place: before a fee, behind it.
+        let sum = |n: usize| {
+            many.iter()
+                .try_fold(0_i64, |sum, m| sum.checked_add(of(m, n)?))
+        };
+        let mut sums = (0..).map_while(sum).peekable();
+        sums.peek()?;
+        Some(sums.any(|sum| sum == one.amount))
+    }
+
+    fn abroad(&self, left: &Money, right: &Money, level: Level) -> Option<Fit> {
+        // If it is known how much it is, and it is something else, no rate makes that good.
+        if let Some(is) = Self::said(left, right) {
+            return is.then(Fit::default);
         }
         if level < Level::Near {
             return None;
         }
-        let (worth, off) = self.worth(right.amount, right.currency, left.currency)?;
-        let difference = worth - left.amount;
-        let share = i128::from(left.amount.unsigned_abs()) * off.digits;
-        let most = (share + 100 * off.under() - 1) / (100 * off.under());
-        if i128::from(difference.unsigned_abs()) > most {
-            return None;
-        }
-        let why = [(Kind::Rate, difference)];
-        Some(Fit {
-            difference,
-            why: why.into_iter().filter(|(_, d)| *d != 0).collect(),
-        })
+        let nets = self.nets(left, Some(right.day));
+        let nets = nets.into_iter().map(|n| vec![n]);
+        let change = (left.currency, right.currency);
+        self.changed(&[left.amount], nets, change, right.amount, 0)
     }
 
-    /// One with several on the other side, all of one currency, by a discount or a fee.
-    pub fn sum(&self, one: &Money, many: &[&Money], one_is_left: bool) -> Option<Fit> {
+    /// Several of one currency for which so much came in another one: by the rate given, less a discount and a fee, which is that of the currency it is kept back in. Each may have been rounded by itself, `loose` units together.
+    fn changed(
+        &self,
+        all: &[i64],
+        nets: impl Iterator<Item = Vec<Net>>,
+        (from, to): (u32, u32),
+        came: i64,
+        loose: i64,
+    ) -> Option<Fit> {
+        let asked: i64 = all.iter().sum();
+        let there = |amount: i64| self.worth(amount, from, to);
+        let back = |amount: i64| self.worth(amount, to, from).map(|w| w.0);
+        let (_, off) = there(asked)?;
+        let difference = back(came)? - asked;
+        // To the last unit, or else what needs the fewest reasons: that comes first.
+        let mut near: Option<Fit> = None;
+        for nets in nets {
+            let each: Vec<i64> = all.iter().zip(&nets).map(|(a, n)| a + n.by()).collect();
+            let net: i64 = each.iter().sum();
+            let discount: i64 = nets.iter().map(|n| n.discount).sum();
+            let fee: i64 = nets.iter().map(|n| n.fee).sum();
+            // Changed each by itself, or all at once.
+            let one_by_one = each.iter().map(|a| there(*a).map(|w| w.0));
+            let one_by_one: Vec<i64> = one_by_one.collect::<Option<_>>()?;
+            let at_once = there(net)?.0;
+            let mut kept = vec![0];
+            if fee == 0 {
+                kept.extend(self.kept(at_once, to));
+                if all.len() > 1 {
+                    for (_, fixed, share) in self.fees.iter().filter(|f| f.0 == to) {
+                        let of = |by| {
+                            one_by_one
+                                .iter()
+                                .map(move |a| self::fee(*a, *fixed, *share, by))
+                        };
+                        kept.extend(ROUNDINGS.iter().map(|by| of(*by).sum::<i64>()));
+                    }
+                }
+            }
+            for kept in kept {
+                let gross = came - self.cost(kept);
+                let sums = [at_once, one_by_one.iter().sum()];
+                let apart = sums.iter().map(|s| (gross - s).unsigned_abs()).min();
+                let rest = back(gross)? - net;
+                // So much of 100 of what it is, rounded up.
+                let share = i128::from(net.unsigned_abs()) * off.digits;
+                let most = (share + 100 * off.under() - 1) / (100 * off.under());
+                let is_near = i128::from(rest.unsigned_abs()) <= most;
+                let is_exact = apart.is_some_and(|a| a <= loose.unsigned_abs());
+                if !is_exact && (!is_near || near.is_some()) {
+                    continue;
+                }
+                let kept = back(came)? - back(gross)?;
+                let by = Net {
+                    discount,
+                    fee: fee + kept,
+                };
+                let fit = by.fit(difference, Kind::Rate);
+                if is_exact {
+                    return Some(fit);
+                }
+                near = Some(fit);
+            }
+        }
+        near
+    }
+
+    /// One with several on the other side that are all of one currency: by a discount or a fee to the last unit, or in another currency by the rate given.
+    pub fn sum(
+        &self,
+        one: &Money,
+        many: &[&Money],
+        one_is_left: bool,
+        level: Level,
+    ) -> Option<Fit> {
         let total: i64 = many.iter().map(|m| m.amount).sum();
+        let currency = many.first()?.currency;
+        let last = many.iter().map(|m| m.day).max()?;
+        if currency != one.currency {
+            let whole = Money {
+                amount: total,
+                currency,
+                day: last,
+                more: None,
+            };
+            if let Some(is) = Self::said(one, &whole).or_else(|| Self::each_said(one, many)) {
+                return is.then(Fit::default);
+            }
+            if level < Level::Near {
+                return None;
+            }
+            // Every one may have been rounded.
+            let loose = i64::try_from(many.len()).ok()?;
+            if one_is_left {
+                let nets = self.nets(one, Some(last)).into_iter().map(|n| vec![n]);
+                let change = (one.currency, currency);
+                return self.changed(&[one.amount], nets, change, total, loose);
+            }
+            let all: Vec<i64> = many.iter().map(|m| m.amount).collect();
+            let terms = self.terms(currency, many, total.signum());
+            let nets = terms.into_iter().map(|t| self.each(many, one.day, t));
+            return self.changed(&all, nets, (currency, one.currency), one.amount, loose);
+        }
         let difference = if one_is_left {
             total - one.amount
         } else {
@@ -269,58 +442,93 @@ impl Fits {
         if difference == 0 {
             return Some(Fit::default());
         }
-        let is = |kind| {
-            Some(Fit {
-                difference,
-                why: vec![(kind, difference)],
-            })
-        };
+        if level == Level::Exact {
+            return None;
+        }
         if one_is_left {
-            // The last payment has to be in time.
-            let last = many.iter().map(|m| m.day).max()?;
+            // The last payment has to be in time. What was kept back from each part nobody can tell.
             let mut open = one.discounts().iter().filter(|(until, _)| last <= *until);
-            return if !self.back && open.any(|(_, d)| less(one.amount, *d) == difference) {
-                is(Kind::Discount)
-            } else {
-                None
-            };
+            let is = !self.back && open.any(|(_, d)| less(one.amount, *d) == difference);
+            return is.then(|| Fit {
+                difference,
+                why: vec![(Kind::Discount, difference)],
+            });
         }
-        let discounts = many.iter().map(|m| less(m.amount, m.discount(one.day)));
-        if !self.back && discounts.sum::<i64>() == difference {
-            return is(Kind::Discount);
+        let largest = many.iter().map(|m| less(m.amount, m.discount(one.day)));
+        let largest: i64 = if self.back { 0 } else { largest.sum() };
+        for discount in [0, largest] {
+            // Kept back once from all.
+            let mut kept = vec![0];
+            kept.extend(self.kept(total + discount, one.currency));
+            if let Some(kept) = kept
+                .iter()
+                .find(|f| discount + self.cost(**f) == difference)
+            {
+                let fee = self.cost(*kept);
+                return Some(Net { discount, fee }.fit(difference, Kind::Small));
+            }
+            if largest == 0 {
+                break;
+            }
         }
-        // Kept back from each, or once from all.
-        let all = Money {
-            amount: total,
-            currency: one.currency,
-            day: one.day,
-            more: None,
-        };
-        if self.kept(&all).any(|f| self.cost(f) == difference) {
-            return is(Kind::Fee);
-        }
-        // Of what goes the other way, money given back among sales, it is kept, too, or not taken, or given back.
-        let ways: &[i64] = if many.iter().all(|m| m.amount.signum() == total.signum()) {
-            &[1]
-        } else {
-            &[1, 0, -1]
-        };
-        for (_, fixed, share) in self.fees.iter().filter(|f| f.0 == one.currency) {
-            for by in ROUNDINGS {
-                let of = |side: i64| -> i64 {
-                    let of = many.iter().filter(|m| m.amount.signum() == side);
-                    of.map(|m| fee(m.amount, *fixed, *share, by)).sum()
-                };
-                let (with, against) = (of(total.signum()), of(-total.signum()));
-                if ways
-                    .iter()
-                    .any(|way| self.cost(with + way * against) == difference)
-                {
-                    return is(Kind::Fee);
+        // Or from each.
+        let mut terms = self.terms(currency, many, total.signum()).into_iter();
+        terms.find_map(|term| {
+            let nets = self.each(many, one.day, term);
+            let net = nets.iter().fold(Net::default(), |sum, n| Net {
+                discount: sum.discount + n.discount,
+                fee: sum.fee + n.fee,
+            });
+            (net.by() == difference).then(|| net.fit(difference, Kind::Small))
+        })
+    }
+
+    /// What may be taken off each of several of a currency. Of what goes the other way, money given back among sales, the fee is kept, too, or not taken, or given back.
+    fn terms(&self, currency: u32, many: &[&Money], side: i64) -> Vec<Term<'_>> {
+        let is_mixed = many.iter().any(|m| m.amount.signum() == -side);
+        let ways: &[i64] = if is_mixed { &[1, 0, -1] } else { &[1] };
+        let mut out = Vec::new();
+        for discount in [false, true] {
+            if discount && (self.back || many.iter().all(|m| m.discounts().is_empty())) {
+                break;
+            }
+            out.push(Term {
+                discount,
+                fee: None,
+            });
+            for (_, fixed, share) in self.fees.iter().filter(|f| f.0 == currency) {
+                for by in ROUNDINGS {
+                    let of = ways.iter().map(|way| (*fixed, share, by, *way));
+                    out.extend(of.map(|fee| Term {
+                        discount,
+                        fee: Some(fee),
+                    }));
                 }
             }
         }
-        None
+        out
+    }
+
+    /// The same terms for each of them.
+    fn each(&self, many: &[&Money], day: i32, term: Term<'_>) -> Vec<Net> {
+        let side = many.iter().map(|m| m.amount).sum::<i64>().signum();
+        let of = |money: &&Money| {
+            let discount = if term.discount {
+                less(money.amount, money.discount(day))
+            } else {
+                0
+            };
+            let fee = term.fee.map_or(0, |(fixed, share, by, way)| {
+                let way = if money.amount.signum() == side {
+                    1
+                } else {
+                    way
+                };
+                self.cost(fee(money.amount + discount, fixed, *share, by)) * way
+            });
+            Net { discount, fee }
+        };
+        many.iter().map(of).collect()
     }
 
     /// All that can be said of a difference; `sure` if it was found by the rules, else with what only people can judge.
@@ -333,14 +541,22 @@ impl Fits {
         let Some(first) = left.first() else {
             return (None, Vec::new());
         };
+        let is_one = |list: &[&Money]| {
+            list.windows(2)
+                .all(|w| w.first().map(|m| m.currency) == w.last().map(|m| m.currency))
+        };
         let all = || left.iter().chain(right);
         if !all().all(|m| m.currency == first.currency) {
             if !left.iter().all(|m| m.currency == first.currency) {
                 return (None, Vec::new());
             }
-            if let ([left], [right]) = (left, right)
-                && let Some(fit) = self.pair(left, right, Level::Near)
-            {
+            let fit = match (left, right) {
+                ([left], [right]) => self.pair(left, right, Level::Near),
+                ([one], many) if is_one(many) => self.sum(one, many, true, Level::Near),
+                (many, [one]) => self.sum(one, many, false, Level::Near),
+                _ => None,
+            };
+            if let Some(fit) = fit {
                 return (Some(fit.difference), fit.why);
             }
             // Each of the second list in the currency of the first.
@@ -364,8 +580,8 @@ impl Fits {
         }
         let fit = match (left, right) {
             ([left], [right]) => self.pair(left, right, Level::Near),
-            ([one], many) => self.sum(one, many, true),
-            (many, [one]) => self.sum(one, many, false),
+            ([one], many) => self.sum(one, many, true, Level::Near),
+            (many, [one]) => self.sum(one, many, false, Level::Near),
             _ if left.len() == right.len() => self.each_with_each(left, right),
             _ => None,
         };

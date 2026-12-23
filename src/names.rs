@@ -150,6 +150,22 @@ impl Name {
         out
     }
 
+    /// Whether it is written in letters that go with those of the other: `Müller` and `ミュラー` cannot be compared.
+    pub fn can_compare(&self, other: &Self) -> bool {
+        let latin = |name: &Self| {
+            let mut letters = name.words.iter().flatten();
+            letters.any(char::is_ascii_alphabetic)
+        };
+        latin(self) == latin(other)
+    }
+
+    /// Whether they have a word in common that is not a short one.
+    pub fn shares_word(&self, other: &Self) -> bool {
+        let long = |w: &&Vec<char>| w.len() > 3 || w.iter().any(|c| *c > '\u{2E80}');
+        let mut mine = self.words.iter().filter(long);
+        mine.any(|w| other.words.binary_search(w).is_ok())
+    }
+
     /// How alike, of 100.
     pub fn alike(&self, other: &Self) -> u8 {
         if self == other {
