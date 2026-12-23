@@ -518,3 +518,82 @@ fn very_many_alike_with_every_rule() {
     let (matched, unsure) = run(&all, &all[1..], &rules);
     assert_eq!((matched.len(), unsure.len()), (0, 1));
 }
+
+fn abroad(amount: i64, currency: &str, day: i32, numbers: &[&str], texts: &[&str]) -> Entry {
+    Entry {
+        currency: currency.into(),
+        ..entry(amount, day, numbers, texts, &[])
+    }
+}
+
+/// Sold in pounds, kept back in pounds, paid out in euros.
+#[test]
+fn a_fee_before_the_money_is_changed() {
+    let fee = |currency: &str, fixed, percent: &str| Fee {
+        currency: currency.into(),
+        fixed,
+        percent: percent.into(),
+    };
+    let rules = |fee: Fee| Rules {
+        fees: vec![fee],
+        ..rates("GBP", "EUR", "1.15", "")
+    };
+    // 100.00 less 10 % and 0.30 are 89.70 GBP, and 103.155 EUR.
+    let sold = [abroad(10_000, "GBP", 0, &["O-1001"], &[])];
+    for came in [10_315, 10_316] {
+        let (matched, _) = run(
+            &sold,
+            &[abroad(came, "EUR", 3, &["O-1001"], &[])],
+            &rules(fee("GBP", 30, "10")),
+        );
+        assert_eq!(matched.len(), 1, "{came}");
+        assert_eq!(matched[0].3[0], (Kind::Fee, -1_030));
+    }
+    // 115.00 EUR less 10 % and 0.30 EUR are 103.20.
+    let came = [abroad(10_320, "EUR", 3, &["O-1001"], &[])];
+    let (matched, _) = run(&sold, &came, &rules(fee("EUR", 30, "10")));
+    assert_eq!(matched[0].3[0].0, Kind::Fee);
+    assert_eq!(run(&sold, &came, &rules(fee("GBP", 30, "10"))).0, []);
+}
+
+#[test]
+fn a_discount_and_a_fee() {
+    // 1000.00 less 20.00; of 980.00 are kept back 0.25 and 1.4 %.
+    let left = [invoice(100_000, "RE-1001")];
+    let rules = fees(&[("EUR", 25, "1.4")]);
+    let (matched, _) = run(&left, &[paid(96_603, 5, "RE-1001")], &rules);
+    let why = vec![(Kind::Discount, -2_000), (Kind::Fee, -1_397)];
+    assert_eq!(matched, [(vec![0], vec![0], Some(-3_397), why)]);
+    // Too late for the discount.
+    assert_eq!(run(&left, &[paid(96_603, 25, "RE-1001")], &rules).0, []);
+}
+
+/// A payout for several orders, each of them changed and rounded by itself.
+#[test]
+fn several_at_once_in_another_currency() {
+    let sold = [
+        abroad(1_001, "GBP", 0, &["O-1001"], &[]),
+        abroad(2_003, "GBP", 0, &["O-1002"], &[]),
+        abroad(3_005, "GBP", 0, &["O-1003"], &[]),
+    ];
+    let named = ["O-1001 O-1002 O-1003"];
+    let run = |came: i64, rules: &Rules| {
+        run(&sold, &[abroad(came, "EUR", 3, &[], &named)], rules)
+            .0
+            .len()
+    };
+    let plain = rates("GBP", "EUR", "1.15", "");
+    // 60.09 GBP are 69.10 EUR; one by one 11.51, 23.03, 34.56.
+    assert_eq!((run(6_910, &plain), run(6_907, &plain)), (1, 1));
+    assert_eq!((run(6_920, &plain), run(6_900, &plain)), (0, 0));
+    // Of each 10 % and 0.30 in pounds: 53.18 GBP, 61.16 EUR.
+    let with_fee = Rules {
+        fees: vec![Fee {
+            currency: "GBP".into(),
+            fixed: 30,
+            percent: "10".into(),
+        }],
+        ..plain
+    };
+    assert_eq!((run(6_116, &with_fee), run(6_100, &with_fee)), (1, 0));
+}
