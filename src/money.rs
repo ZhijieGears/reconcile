@@ -39,6 +39,19 @@ pub fn units(amount: &str, currency: &str) -> Option<i64> {
     Some(if less { -all } else { all })
 }
 
+/// The other way round, with a point: 1250 of EUR is `12.50`, 100 of JPY is `100`.
+pub fn written(amount: i64, currency: &str) -> String {
+    let places = decimals(currency) as usize;
+    let size = amount.unsigned_abs();
+    let digits = format!("{size:0width$}", width = places + 1);
+    let (whole, part) = digits
+        .split_at_checked(digits.len() - places)
+        .unwrap_or((&digits, ""));
+    let sign = if amount < 0 { "-" } else { "" };
+    let point = if part.is_empty() { "" } else { "." };
+    format!("{sign}{whole}{point}{part}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,6 +74,24 @@ mod tests {
             ("92233720368547758.08", "EUR", None),
         ] {
             assert_eq!(units(text, currency), amount, "{text}");
+        }
+    }
+
+    #[test]
+    fn whole_numbers_become_amounts() {
+        for (amount, currency, text) in [
+            (1250, "EUR", "12.50"),
+            (-5, "EUR", "-0.05"),
+            (0, "EUR", "0.00"),
+            (100, "JPY", "100"),
+            (1234, "KWD", "1.234"),
+            (i64::MAX, "EUR", "92233720368547758.07"),
+            (i64::MIN, "EUR", "-92233720368547758.08"),
+        ] {
+            assert_eq!(written(amount, currency), text);
+            if amount != i64::MIN {
+                assert_eq!(units(text, currency), Some(amount));
+            }
         }
     }
 }

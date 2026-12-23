@@ -8,6 +8,8 @@ use crate::money::decimals;
 
 /// A line of an order, of a delivery, or of an invoice.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Item {
     /// What it is, alike on all three: the line of the order (`4500012345/10`), else order and article.
     pub key: String,
@@ -19,8 +21,10 @@ pub struct Item {
 
 /// How far off it may be.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Tolerance {
-    /// So much of 100 more may be billed than came, and come than was ordered. Empty for nothing.
+    /// So much of 100 more may come than was ordered, and be billed than came or, whatever came, than was ordered: it is allowed once, not twice. Empty for nothing.
     pub quantity: String,
     /// So much of 100 a price may be higher than ordered. Empty for nothing.
     pub price: String,
@@ -28,6 +32,8 @@ pub struct Tolerance {
 
 /// What is not as it should be, and by how much.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Finding {
     /// It came or is billed, and nobody ordered it: how many are billed, or came if none are.
     NotOrdered,
@@ -45,6 +51,12 @@ pub enum Finding {
     ToBill,
     /// A price is lower than ordered: by how much for one, the lowest. No reason not to pay.
     PriceLower,
+    /// More is billed than came, as much as is allowed: how many. No reason not to pay.
+    MoreBilledWithin,
+    /// A price is higher than ordered, as much as is allowed: by how much for one, the highest. No reason not to pay.
+    PriceHigherWithin,
+    /// More came than was ordered, as much as is allowed: how many. No reason not to pay.
+    MoreCameWithin,
 }
 
 impl Finding {
@@ -59,17 +71,28 @@ impl Finding {
             Self::ToCome => "to_come",
             Self::ToBill => "to_bill",
             Self::PriceLower => "price_lower",
+            Self::MoreBilledWithin => "more_billed_within",
+            Self::PriceHigherWithin => "price_higher_within",
+            Self::MoreCameWithin => "more_came_within",
         }
     }
 
     /// Whether the invoice should not be paid as it is before somebody has looked at it.
     pub fn stops(self) -> bool {
-        !matches!(self, Self::ToCome | Self::ToBill | Self::PriceLower)
+        matches!(
+            self,
+            Self::NotOrdered
+                | Self::MoreBilled
+                | Self::PriceHigher
+                | Self::NoPrice
+                | Self::MoreCame
+        )
     }
 }
 
 /// All that is known of one key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Position {
     /// The key, as it is written first.
     pub key: String,
@@ -81,7 +104,7 @@ pub struct Position {
     pub billed: Vec<usize>,
     /// What is not as it should be, those that stop first; empty if all is.
     pub findings: Vec<(Finding, String)>,
-    /// So much is billed too much, in the smallest unit: what is billed for more than came, at the price ordered, and what the higher price makes. 0 if a price is missing.
+    /// So much is billed too much, beyond what is allowed, in the smallest unit: what is billed for more than came, at the price ordered, and what the higher price makes. 0 if a price is missing.
     pub too_much: i64,
 }
 
@@ -217,13 +240,22 @@ fn judged(
         );
     }
     let excess = on_bills.less(there);
-    let is_too_much = on_bills.is_above(more(there, off_quantity)?);
+    let is_more = on_bills.is_above(there);
+    let allowed = more(wanted, off_quantity)?;
+    // What came too much is a tolerance already used up.
+    let is_too_much = is_more
+        && (on_bills.is_above(more(there, off_quantity)?)
+            || !ordered.is_empty() && on_bills.is_above(allowed));
     if is_too_much {
         found(Finding::MoreBilled, excess);
+    } else if is_more {
+        found(Finding::MoreBilledWithin, excess);
     }
     if is_received && !ordered.is_empty() {
-        if came_in_all.is_above(more(wanted, off_quantity)?) {
+        if came_in_all.is_above(allowed) {
             found(Finding::MoreCame, came_in_all.less(wanted));
+        } else if came_in_all.is_above(wanted) {
+            found(Finding::MoreCameWithin, came_in_all.less(wanted));
         } else if wanted.is_above(came_in_all) {
             found(Finding::ToCome, wanted.less(came_in_all));
         }
@@ -241,7 +273,7 @@ fn judged(
     let mut too_much = nought;
     if let Some(price) = price {
         let most = more(price, off_price)?;
-        let (mut higher, mut lower) = (nought, nought);
+        let (mut higher, mut within, mut lower) = (nought, nought, nought);
         for (quantity, billed) in &billed {
             let Some(billed) = billed else {
                 continue;
@@ -252,12 +284,17 @@ fn judged(
                 if by.is_above(higher) {
                     higher = by;
                 }
+            } else if by.is_above(within) {
+                within = by;
             } else if lower.is_above(by) {
                 lower = by;
             }
         }
         if higher.digits != 0 {
             found(Finding::PriceHigher, higher);
+        }
+        if within.digits != 0 {
+            found(Finding::PriceHigherWithin, within);
         }
         if lower.digits != 0 {
             found(Finding::PriceLower, lower);

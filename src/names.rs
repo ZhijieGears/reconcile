@@ -72,6 +72,9 @@ const JOINED: [&str; 8] = [
 const WORDS: usize = 12;
 const LETTERS: usize = 32;
 
+/// Names less alike than this are clearly not the same: not even one long word of them is.
+pub(crate) const STRANGE: u8 = 45;
+
 /// A name taken apart: its words large and bare, without the forms of companies.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Name {

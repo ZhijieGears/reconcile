@@ -13,7 +13,7 @@ pub struct Proposal {
     pub columns: Columns,
     /// The balances behind the lines agree with every amount: which column is the amount, and which way it goes, is certain.
     pub proven: bool,
-    /// What the file leaves open, to be looked at by somebody: `days` if 3/4 can be in March or April; `point` if 1.234 can be a thousand; `amount`, `booked`, `currency`, `name`, `party` if others could be it as well (a party is then left open); `texts` if it was only taken for the longest; `rows` if some between the lines are none, where [`table`](super::table()) will stop.
+    /// What the file leaves open, to be looked at by somebody: `days` if 3/4 can be in March or April; `point` if 1.234 can be a thousand; `amount`, `booked`, `currency`, `name`, `party` if others could be it as well (a party is then left open); `texts` if it was only taken for the longest; `heads` if there are fewer than columns with something in them; `rows` if some between the lines are none, where [`table`](super::table()) will stop, or the last row looks as if it broke off.
     pub unsure: Vec<&'static str>,
     /// Columns with something in them that are not used.
     pub rest: Vec<usize>,
@@ -125,8 +125,24 @@ fn found(text: &str, currency: &str) -> Result<Proposal, Error> {
         return Err(Error::UnknownFormat);
     }
     let mut proposal = table.proposal()?;
-    // Rows between the lines that nobody can read as one.
-    if !others.iter().all(|r| proposal.columns.is_more(r)) {
+    // One for each column, so that a row that lacks something is noticed.
+    let named = proposal.columns.heads.len();
+    if heads.is_some() && named < table.width {
+        // Something under no head: one of them may be missing, and the others stand over the wrong columns.
+        if (named..table.width).any(|n| table.cells(n).next().is_some()) {
+            proposal.unsure.push("heads");
+        }
+        proposal.columns.heads.resize(table.width, String::new());
+    }
+    // Rows between the lines that nobody can read as one, or the last of them, which breaks off.
+    let is_cut = |r: &Row| {
+        let is_full = r.cells.len() >= width && r.cells.last().is_some_and(|c| !c.is_empty());
+        !text.ends_with('\n') && !is_full && !proposal.columns.is_more(r)
+    };
+    if !others.iter().all(|r| proposal.columns.is_more(r))
+        || foot.iter().any(|r| proposal.columns.has_day(r, width))
+        || foot.last().is_some_and(is_cut)
+    {
         proposal.unsure.push("rows");
     }
     proposal.columns.separator = separator;

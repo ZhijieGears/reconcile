@@ -20,14 +20,16 @@ fn lines(list: &[&str]) -> Vec<Vec<String>> {
     list.iter().map(cells).collect()
 }
 
+fn number(off: &str) -> Field {
+    Field::Number {
+        points: ('.', '.'),
+        off: off.into(),
+    }
+}
+
 #[test]
 fn what_became_of_a_list() {
-    let fields = [
-        Field::Key,
-        Field::Text,
-        Field::Number("0.05".into()),
-        Field::Ignored,
-    ];
+    let fields = [Field::Key, Field::Text, number("0.05"), Field::Ignored];
     let old = lines(&[
         "A1|Bolt|1.50|x",
         "A2|Nut|0.10|x",
@@ -36,7 +38,7 @@ fn what_became_of_a_list() {
         "A5|Cap|1|x",
     ]);
     let new = lines(&[
-        "A4|Pin|7,04|y",
+        "A4|Pin|7.04|y",
         "A6|Ring|3|y",
         "A1| Bolt |1.5|y",
         "A3|Screws|2.06|y",
@@ -76,7 +78,7 @@ fn what_became_of_a_list() {
 
 #[test]
 fn a_key_that_is_there_twice() {
-    let fields = [Field::Key, Field::Key, Field::Number(String::new())];
+    let fields = [Field::Key, Field::Key, number("")];
     let old = lines(&["A|1|5", "A|1|6", "A|2|5", "B|1|1", "|| 9"]);
     let new = lines(&["A|1|6.0", "A|1|7", "A|2|5", "B|1|1", "B|1|1", "||9", "||8"]);
     let out = changes(&old, &new, &fields).unwrap();
@@ -102,7 +104,7 @@ fn lists_that_cannot_be_compared() {
         Err(Error::BadRules("fields"))
     );
     assert_eq!(
-        changes(&one, &one, &[Field::Key, Field::Number("-1".into())]),
+        changes(&one, &one, &[Field::Key, number("-1")]),
         Err(Error::BadRules("fields"))
     );
     assert_eq!(changes::<String>(&[], &[], &fields), Ok(Changes::default()));
@@ -240,7 +242,14 @@ fn ordered_and_come_and_billed() {
     // 4 % more came and are a price of 4 % more is billed: allowed to the last bit, and no further.
     assert_eq!(
         judged(&ordered[2..3], Some(&came[3..4]), &billed[2..3], "4", "4"),
-        [("PO1/30".to_owned(), vec![], 0)]
+        [(
+            "PO1/30".to_owned(),
+            vec![
+                found(PriceHigherWithin, "0.0005"),
+                found(MoreCameWithin, "4")
+            ],
+            0
+        )]
     );
     assert_eq!(
         judged(
@@ -253,6 +262,82 @@ fn ordered_and_come_and_billed() {
         .1
         .len(),
         2
+    );
+}
+
+/// What is allowed is allowed once, of what was ordered, and is told.
+#[test]
+fn a_tolerance_is_not_taken_twice() {
+    use Finding::*;
+    let run = |came: &str, billed: &str| {
+        let line = |quantity| [("A", quantity, "2")];
+        let found = judged(&line("100"), Some(&line(came)), &line(billed), "5", "");
+        let (_, findings, too_much) = found.into_iter().next().unwrap();
+        (findings, too_much)
+    };
+    let found = |f: Finding, by: &str| (f, by.to_owned());
+    // Ten more than ordered, and five more than came: these.
+    assert_eq!(
+        run("105", "110"),
+        (
+            vec![found(MoreBilled, "5"), found(MoreCameWithin, "5")],
+            1_000
+        )
+    );
+    assert_eq!(
+        run("103", "105"),
+        (
+            vec![found(MoreBilledWithin, "2"), found(MoreCameWithin, "3")],
+            0
+        )
+    );
+    // Whoever bills what came bills right, whatever is said of what came.
+    assert_eq!(run("120", "120"), (vec![found(MoreCame, "20")], 0));
+    assert!(run("98", "100").0.contains(&found(MoreBilledWithin, "2")));
+    assert_eq!(run("90", "100").0[0], found(MoreBilled, "10"));
+    assert!(MoreBilled.stops() && !MoreBilledWithin.stops() && !MoreCameWithin.stops());
+}
+
+/// A dearer price is one, however thousands are written.
+#[test]
+fn numbers_as_two_systems_write_them() {
+    let run = |points, off: &str, old: &str, new: &str| {
+        let fields = [
+            Field::Key,
+            Field::Number {
+                points,
+                off: off.into(),
+            },
+        ];
+        let line = |text: &str| vec![vec!["A".to_owned(), text.to_owned()]];
+        let out = changes(&line(old), &line(new), &fields).unwrap();
+        let told = |c: &reconcile::Change| (c.columns[0].by.clone(), c.columns[0].small);
+        out.changed.iter().chain(&out.close).map(told).next()
+    };
+    let by = |text: &str| Some((Some(text.to_owned()), false));
+    let comma = (',', ',');
+    assert_eq!(run(comma, "", "1.250,00", "1.300,00"), by("50"));
+    assert_eq!(run(comma, "", "5.000", "5,00"), by("-4995"));
+    assert_eq!(run(comma, "", "-1.250,00", "1 250"), by("2500"));
+    assert_eq!(run((',', '.'), "", "1.250,00", "1,250.00"), None);
+    assert_eq!(run((',', '.'), "", "1.250", "1.250"), by("-1248.75"));
+    assert_eq!(
+        run(('.', '.'), "0.05", "1.50", "1.52"),
+        Some((Some("0.02".into()), true))
+    );
+    // One of them is no number, or both are the same word.
+    assert_eq!(run(comma, "", "12,50", "12.50"), Some((None, false)));
+    assert_eq!(run((',', '.'), "", "on request", "on request"), None);
+    let fields = [
+        Field::Key,
+        Field::Number {
+            points: (';', '.'),
+            off: String::new(),
+        },
+    ];
+    assert_eq!(
+        changes(&lines(&["A|1"]), &lines(&["A|1"]), &fields),
+        Err(Error::BadRules("fields"))
     );
 }
 
@@ -458,7 +543,7 @@ fn a_rule_as_close_as_one_likes() {
     };
     assert_eq!(
         assigned(&[gone(1, "a", "b")], &[all], &Rules::default()).unwrap(),
-        [vec![]]
+        [Vec::<usize>::new()]
     );
 }
 

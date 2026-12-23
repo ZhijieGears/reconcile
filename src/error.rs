@@ -51,8 +51,8 @@ pub enum Error {
     UnknownFormat,
     /// The file can be read in more ways than one: what it is that it does not say, `days`.
     Unclear(&'static str),
-    /// A column of a table has another head than was described: which one, from 0.
-    OtherHeads(usize),
+    /// A column of a table has another head than was described: the first that is used and differs, from 0, and what stands there now.
+    OtherHeads(usize, String),
     /// It breaks off, or says something that cannot be: at which byte.
     Damaged(usize),
 }
@@ -68,7 +68,7 @@ impl Error {
             Self::BadRules(_) => "bad_rules",
             Self::UnknownFormat => "unknown_format",
             Self::Unclear(_) => "unclear",
-            Self::OtherHeads(_) => "other_heads",
+            Self::OtherHeads(..) => "other_heads",
             Self::Damaged(_) => "damaged",
         }
     }
@@ -85,7 +85,8 @@ impl fmt::Display for Error {
             }
             Self::BadLine(list, n) => write!(f, ": {list} {n}"),
             Self::BadRules(field) | Self::Unclear(field) => write!(f, ": {field}"),
-            Self::Damaged(at) | Self::OtherHeads(at) => write!(f, ": {at}"),
+            Self::Damaged(at) => write!(f, ": {at}"),
+            Self::OtherHeads(at, found) => write!(f, ": {at} {found}"),
             Self::UnknownFormat => Ok(()),
         }
     }

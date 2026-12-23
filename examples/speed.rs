@@ -101,7 +101,14 @@ fn others() {
         (new * 1000..LINES).map(line).collect()
     };
     let (old, new) = (list(0), list(1));
-    let fields = [Field::Key, Field::Text, Field::Number(String::new())];
+    let fields = [
+        Field::Key,
+        Field::Text,
+        Field::Number {
+            points: ('.', '.'),
+            off: String::new(),
+        },
+    ];
     let _ = timed(
         "changes",
         || changes(&old, &new, &fields),

@@ -396,6 +396,44 @@ fn duplicates_are_found() {
     assert_eq!(told, [(&[0, 1][..], 1, 0, 60), (&[4, 5][..], 0, 1, 4)]);
 }
 
+/// A chain of rents is not one rent.
+#[test]
+fn duplicates_do_not_go_on_and_on() {
+    let rent = |day| entry(90_000, day, &[], &["Miete"], &["Haus AG"]);
+    let list = [rent(0), rent(31), rent(61)];
+    let run = |days, list: &[Entry]| {
+        let rules = Rules {
+            days,
+            ..Rules::default()
+        };
+        let found = duplicates(list, &rules).unwrap();
+        found.into_iter().map(|t| t.entries).collect::<Vec<_>>()
+    };
+    assert_eq!(run(5, &list), Vec::<Vec<usize>>::new());
+    assert_eq!(run(31, &list), [[1, 2]]);
+    assert_eq!(run(61, &list), [[0, 1, 2]]);
+}
+
+/// Every supplier counts from 1.
+#[test]
+fn the_same_number_of_two_suppliers() {
+    let bill = |who: &str| entry(5_000, 0, &["1001"], &[], &[who]);
+    let run = |list: &[Entry]| {
+        let found = duplicates(list, &Rules::default()).unwrap();
+        found.into_iter().map(|t| t.entries).collect::<Vec<_>>()
+    };
+    let (ahorn, zebra) = (bill("Ahorn GmbH"), bill("Zebra KG"));
+    assert!(run(&[ahorn.clone(), zebra.clone()]).is_empty());
+    let list = [ahorn, zebra, bill("AHORN"), bill("Zebra")];
+    assert_eq!(run(&list), [[0, 2], [1, 3]]);
+    // Nobody says who it is, or only another account: that is a question.
+    let list = [
+        bill("DE89370400440532013000"),
+        bill("DE02120300000000202051"),
+    ];
+    assert_eq!(run(&list), [[0, 1]]);
+}
+
 #[test]
 fn what_cannot_be_is_an_error() {
     let good = entry(1, 0, &[], &[], &[]);

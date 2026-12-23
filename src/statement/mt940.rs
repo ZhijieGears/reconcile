@@ -268,14 +268,16 @@ fn booked(field: &Field<'_>, currency: &str) -> Option<Line> {
         return None;
     }
     let amount = units(amount, currency)?;
+    let sort = rest.get(..4)?.trim().to_owned();
     let mut line = Line {
         amount: if comes { amount } else { -amount },
         currency: currency.to_owned(),
         booked: booked.or(Some(valued)),
         valued: Some(valued),
         pending,
-        reversal,
-        sort: rest.get(..4)?.trim().to_owned(),
+        // SWIFT's code for what comes back.
+        reversal: reversal || sort.get(1..) == Some("RTI"),
+        sort,
         ..Line::default()
     };
     let numbers = rest.get(4..)?;
@@ -338,10 +340,12 @@ fn about(line: &mut Line, field: &Field<'_>) {
         && mark.is_some_and(|m| !m.is_alphanumeric() && !m.is_whitespace());
     if let (true, Some(mark)) = (is_cut, mark) {
         german(line, &code, letters.as_str(), mark);
+        returned(line);
         return;
     }
     // The first code follows directly.
     if whole.trim_start().starts_with('/') && slashes(line, &whole) {
+        returned(line);
         return;
     }
     let mut text = String::new();
@@ -353,6 +357,111 @@ fn about(line: &mut Line, field: &Field<'_>) {
         }
     }
     line.text(&text);
+    returned(line);
+}
+
+/// Codes of German banks for what comes back, and which way it goes: a debit that was returned to its creditor goes out, one to its debtor comes in. Of a transfer that comes back both are found.
+const BACK: [(&str, Option<bool>); 13] = [
+    ("108", Some(false)),
+    ("109", Some(false)),
+    ("110", Some(false)),
+    ("111", Some(false)),
+    ("159", None),
+    ("160", None),
+    ("181", Some(true)),
+    ("182", Some(true)),
+    ("183", Some(true)),
+    ("184", Some(true)),
+    ("193", Some(false)),
+    ("199", Some(false)),
+    ("899", None),
+];
+
+/// Reasons why something comes back, ISO 20022, as they stand in texts; and as German banks number them, where one number means one reason.
+const REASONS: [(&str, &str); 38] = [
+    ("AC01", "901"),
+    ("AC03", ""),
+    ("AC04", "902"),
+    ("AC06", "903"),
+    ("AC13", "930"),
+    ("AG01", "904"),
+    ("AG02", "905"),
+    ("AM01", ""),
+    ("AM02", ""),
+    ("AM03", ""),
+    ("AM04", "906"),
+    ("AM05", ""),
+    ("AM06", ""),
+    ("AM07", ""),
+    ("AM09", "935"),
+    ("AM10", ""),
+    ("BE01", ""),
+    ("BE04", "908"),
+    ("BE05", "928"),
+    ("BE06", "929"),
+    ("BE07", ""),
+    ("DT01", ""),
+    ("FF01", ""),
+    ("MD01", "909"),
+    ("MD02", "910"),
+    ("MD06", "912"),
+    ("MD07", "913"),
+    ("MS02", ""),
+    ("MS03", ""),
+    ("RC01", "915"),
+    ("RF01", ""),
+    ("RR01", ""),
+    ("RR02", ""),
+    ("RR03", ""),
+    ("RR04", ""),
+    ("SL01", "918"),
+    ("TM01", ""),
+    ("FOCR", "919"),
+];
+
+/// Words for it, in large letters without marks. They only count beside a reason.
+const WORDS: [&str; 16] = [
+    "RUCKGABE",
+    "RUECKGABE",
+    "RUCKLASTSCHRIFT",
+    "RUECKLASTSCHRIFT",
+    "RUCKUBERWEISUNG",
+    "RUECKUEBERWEISUNG",
+    "RETOURE",
+    "RETOUR",
+    "RETURN",
+    "RETURNED",
+    "REJECT",
+    "REJECTED",
+    "REVERSAL",
+    "REJET",
+    "DEVOLUCION",
+    "STORNO",
+];
+
+/// Whether a line takes something back, by what its text says, and why.
+fn returned(line: &mut Line) {
+    let mut reason = None;
+    let mut is_said = false;
+    for text in &line.texts {
+        let text = crate::names::large(text);
+        for word in text.split(|c: char| !c.is_alphanumeric()) {
+            is_said |= WORDS.contains(&word);
+            let mut all = REASONS.iter().map(|(code, _)| *code);
+            reason = reason.or(all.find(|code| *code == word));
+        }
+    }
+    line.reversal |= is_said && reason.is_some();
+    if !line.reversal {
+        line.reason.clear();
+    } else if let (Some(reason), true) = (reason, is_number(&line.reason)) {
+        reason.clone_into(&mut line.reason);
+    }
+}
+
+/// Not a reason that a bank wrote as such.
+fn is_number(reason: &str) -> bool {
+    reason.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `166?00GUTSCHR?20EREF+4711?21SVWZ+Rechnung 0815?30BANK?31DE...?32Name`
@@ -360,6 +469,8 @@ fn german(line: &mut Line, code: &str, text: &str, mark: char) {
     let mut said = String::new();
     let mut name = String::new();
     code.clone_into(&mut line.sort);
+    let back = BACK.iter().find(|(c, _)| *c == code);
+    line.reversal |= back.is_some_and(|(_, comes)| comes.is_none_or(|c| c == (line.amount > 0)));
     for piece in text.split(mark) {
         let (Some(number), Some(piece)) = (piece.get(..2), piece.get(2..)) else {
             continue;
@@ -378,6 +489,12 @@ fn german(line: &mut Line, code: &str, text: &str, mark: char) {
             }
             Ok(31) => piece.trim().clone_into(&mut line.party),
             Ok(32 | 33) => name.push_str(piece),
+            Ok(34) => {
+                let said = piece.trim();
+                let reason = REASONS.iter().find(|(_, n)| !n.is_empty() && *n == said);
+                let reason = reason.map_or(said, |(code, _)| *code);
+                reason.clone_into(&mut line.reason);
+            }
             _ => {}
         }
     }

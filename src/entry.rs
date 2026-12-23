@@ -7,6 +7,8 @@ use crate::error::{Error, Limit, Side};
 
 /// One payment, order, invoice, or line of a bank statement.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Entry {
     /// In the smallest unit of the currency: 1250 are 12.50 EUR. Both lists have to say in the same way what comes in and what goes out: what an invoice asks for and what is paid for it are both above nought, what is given back is below on both.
     pub amount: i64,
@@ -30,6 +32,7 @@ pub struct Entry {
 
 /// So much less is enough, up to a day.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Discount {
     /// The last day on which it may be paid so.
     pub until: Date,
@@ -39,6 +42,7 @@ pub struct Discount {
 
 /// What is kept back from a payment: by a card company, a marketplace, a bank.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Fee {
     /// The currency it is reckoned in. If something is sold in one and paid out in another by a [`Rate`], a fee in that of the sale is taken before it is changed, one in that of the payout behind it.
     pub currency: String,
@@ -50,6 +54,7 @@ pub struct Fee {
 
 /// What one currency is worth in another.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rate {
     /// One of this currency,
     pub from: String,
@@ -63,6 +68,8 @@ pub struct Rate {
 
 /// What counts as the same, and how far to look.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Rules {
     /// So much two amounts may differ if a number says they belong together, in the smallest unit: for cents rounded another way. For discounts and fees there are better rules.
     pub difference: i64,
@@ -120,6 +127,8 @@ impl Default for Rules {
 
 /// Of what a difference is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Kind {
     /// A discount, paid in time.
     Discount,
@@ -157,6 +166,7 @@ impl Kind {
 
 /// Entries that belong together, or may, by their places in the lists, from 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Match {
     /// Of the first list.
     pub left: Vec<usize>,
@@ -180,6 +190,8 @@ pub struct Match {
 
 /// Why it is not certain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Doubt {
     /// Numbers and amounts agree, in several ways.
     Several,
@@ -220,6 +232,7 @@ impl Doubt {
 
 /// Something for people to decide.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Unsure {
     /// Why.
     pub doubt: Doubt,
@@ -231,6 +244,7 @@ pub struct Unsure {
 
 /// How two lists go together. Every entry is in one place only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Outcome {
     /// Certain, by the rules given, and there is no other way.
     pub matched: Vec<Match>,

@@ -400,3 +400,90 @@ fn damaged_files_are_not_read() {
         assert!(statements(bad.as_bytes(), 9).is_err(), "{to}");
     }
 }
+
+/// What German banks and SWIFT say of a debit that comes back, each in its own way.
+#[test]
+fn what_was_returned_says_so() {
+    let line = |mark: &str, sort: &str, about: &str| {
+        let file = format!(
+            ":20:X\n:25:DE89370400440532013000\n:28C:1/1\n:60F:C261201EUR100,00\n:61:2612021202{mark}58,00{sort}NONREF\n:86:{about}\n:62F:C261202EUR{},00\n-\n",
+            if mark.contains('C') { 158 } else { 42 }
+        );
+        let line = statements(file.as_bytes(), 9)
+            .unwrap()
+            .remove(0)
+            .lines
+            .remove(0);
+        (line.reversal, line.reason)
+    };
+    let sepa = "?00SEPA?20EREF+E2E-2002?21SVWZ+Rueckgabe AC04 Konto erloschen";
+    for (mark, sort, about, is, reason) in [
+        ("D", "NRTI", format!("109{sepa}"), true, "AC04"),
+        // One of them is enough.
+        ("D", "NMSC", format!("109{sepa}"), true, "AC04"),
+        ("D", "NRTI", format!("805{sepa}"), true, "AC04"),
+        ("D", "NMSC", format!("805{sepa}"), true, "AC04"),
+        ("D", "NRTI", "Returned debit E2E-2002".to_owned(), true, ""),
+        (
+            "D",
+            "NMSC",
+            "Returned debit E2E-2002 MD06".to_owned(),
+            true,
+            "MD06",
+        ),
+        // The reason only as a number.
+        (
+            "D",
+            "NMSC",
+            "109?00RETURN?20EREF+E2E-2002?34912".to_owned(),
+            true,
+            "MD06",
+        ),
+        (
+            "D",
+            "NMSC",
+            "109?00RETURN?20EREF+E2E-2002?34914".to_owned(),
+            true,
+            "914",
+        ),
+        (
+            "CR",
+            "NMSC",
+            "159?00RETOURE?20EREF+E2E-2002".to_owned(),
+            true,
+            "",
+        ),
+        // A debit itself, a word without a reason, a reason without a word.
+        (
+            "D",
+            "NDDT",
+            "105?00SEPA?20EREF+E2E-2002?34000".to_owned(),
+            false,
+            "",
+        ),
+        (
+            "C",
+            "NTRF",
+            "166?00SEPA?20SVWZ+Retoure RE-2026-1001".to_owned(),
+            false,
+            "",
+        ),
+        (
+            "C",
+            "NTRF",
+            "166?00SEPA?20SVWZ+Teil AC04 Motor".to_owned(),
+            false,
+            "",
+        ),
+        (
+            "C",
+            "NTRF",
+            "109?00SEPA?20SVWZ+Muster".to_owned(),
+            false,
+            "",
+        ),
+    ] {
+        let told = line(mark, sort, &about);
+        assert_eq!((told.0, told.1.as_str()), (is, reason), "{sort} {about}");
+    }
+}

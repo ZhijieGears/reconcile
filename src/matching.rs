@@ -11,7 +11,7 @@ use crate::few::Few;
 use crate::fit::{Fits, Level, Money, More};
 use crate::groups::Groups;
 use crate::keys::{How, Keys, Map, key, names_another};
-use crate::names::Name;
+use crate::names::{Name, STRANGE};
 use crate::search::Search;
 
 /// What is known of an entry so far.
@@ -134,9 +134,6 @@ const STRANGERS: usize = 5;
 /// What comparing two names counts for, in steps.
 const NAMES: usize = 20;
 
-/// Names less alike than this are clearly not the same: not even one long word of them is.
-const STRANGE: u8 = 45;
-
 /// So many other ways than the one that seems certain are told.
 const OTHERS: usize = 4;
 
@@ -173,6 +170,8 @@ struct Work<'a> {
     holders: Vec<Holders>,
     steps: u64,
     names: RefCell<Names>,
+    /// The first list by amount, once it was needed: some of it may be settled since.
+    owed: Option<Owed>,
     /// What is certain, and whether it is only a part of what is asked for.
     settled: Vec<(Way, bool)>,
     out: Outcome,
@@ -342,6 +341,7 @@ impl<'a> Work<'a> {
             holders,
             steps: rules.steps,
             names: RefCell::default(),
+            owed: None,
             settled: Vec::new(),
             out: Outcome::default(),
         })
@@ -671,10 +671,36 @@ impl<'a> Work<'a> {
         if self.is_faint(way) {
             return held(Doubt::Number, Vec::new());
         }
-        if !self.rules.strangers && self.is_strange(way) {
-            return held(Doubt::Party, Vec::new());
+        if self.rules.strangers {
+            return Some(None);
+        }
+        // Whoever paid may have mistaken the number: then it is for something of his own.
+        let own = self.of_his_own(way);
+        if !own.is_empty() || self.is_strange(way) {
+            return held(Doubt::Party, own);
         }
         Some(None)
+    }
+
+    /// What else one of the second list may be for, if it is not of the party of the first: others with its amount and party.
+    fn of_his_own(&mut self, way: &Way) -> Vec<Way> {
+        let ([left], [right]) = (&*way.left, &*way.right) else {
+            return Vec::new();
+        };
+        let like = self.likeness(self.item(*left), self.item(*right));
+        if like.is_none_or(|l| l >= ALIKE) {
+            return Vec::new();
+        }
+        let owed = match self.owed.take() {
+            Some(owed) => owed,
+            None => self.by_amount(Side::Left),
+        };
+        let (others, _) = self.elsewhere(*left, self.item(*right), &owed);
+        self.owed = Some(owed);
+        let others = others.into_iter().take(OTHERS);
+        others
+            .map(|o| Way::new(Side::Left, o, vec![*right]))
+            .collect()
     }
 
     /// Two and more of these that make the amount of one, to the last unit or by a discount: a few parts, or all of them.
@@ -906,24 +932,10 @@ impl<'a> Work<'a> {
         if held.is_empty() {
             return;
         }
-        let owed = if held.iter().any(|h| h.doubt == Doubt::Party) {
-            self.by_amount(Side::Left)
-        } else {
-            Map::default()
-        };
         let mut groups = Groups::new(self.items.len());
         let mut doubts: Vec<(u32, Doubt)> = Vec::new();
         let mut ways: Vec<Way> = Vec::new();
         for mut one in held {
-            if let (Doubt::Party, Some(way)) = (one.doubt, one.ways.first().cloned()) {
-                // Perhaps it is for something of his own.
-                for n in way.right.iter().filter(|_| way.left.len() == 1) {
-                    let (others, _) = self.elsewhere(u32::MAX, self.item(*n), &owed);
-                    let others = others.into_iter().take(OTHERS);
-                    let others = others.map(|o| Way::new(Side::Left, o, vec![*n]));
-                    one.ways.extend(others);
-                }
-            }
             let all: Vec<u32> = one.ways.iter().flat_map(Way::all).collect();
             if let Some((first, others)) = all.split_first() {
                 others.iter().for_each(|n| groups.join(*first, *n));

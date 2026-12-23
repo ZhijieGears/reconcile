@@ -14,6 +14,40 @@ pub(crate) fn round(over: i128, under: i128) -> i128 {
     if over < 0 { -whole } else { whole }
 }
 
+/// The digits of a number without a sign, its point a `.`, without what stands between thousands: `1.234,56`, `1 234,56`, `12,34,567.00`. None if it is no such number.
+pub(crate) fn grouped(text: &str, point: char) -> Option<String> {
+    let (whole, part) = text.split_once(point).unwrap_or((text, ""));
+    let between = |c: char| {
+        c != point
+            && matches!(
+                c,
+                '.' | ',' | ' ' | '\'' | '\u{2019}' | '\u{a0}' | '\u{202f}'
+            )
+    };
+    let mut groups = whole.split(between);
+    let first = groups.next().unwrap_or("");
+    let mut digits = first.to_owned();
+    let groups: Vec<&str> = groups.collect();
+    for (n, group) in groups.iter().enumerate() {
+        // The last has three digits; in India the others have two.
+        let is_last = n + 1 == groups.len();
+        if group.len() != 3 && (is_last || group.len() != 2) || first.is_empty() || first.len() > 3
+        {
+            return None;
+        }
+        digits.push_str(group);
+    }
+    if digits.is_empty() && !part.is_empty() {
+        digits.push('0');
+    }
+    if !part.bytes().all(|b| b.is_ascii_digit()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.push('.');
+    digits.push_str(part);
+    Some(digits)
+}
+
 /// `digits` / 10^`places`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Decimal {
@@ -44,6 +78,28 @@ impl Decimal {
         Some(Self {
             digits: if less { -digits } else { digits },
             places: part.len() as u32,
+        })
+    }
+
+    /// The same as people write it, with this point and something between thousands: `1.250,00`.
+    pub fn written(text: &str, point: char) -> Option<Self> {
+        let text = text.trim();
+        let signs = ['-', '\u{2212}'];
+        let bare = text.strip_prefix(signs);
+        let digits = grouped(
+            bare.unwrap_or(text)
+                .strip_prefix('+')
+                .unwrap_or(bare.unwrap_or(text)),
+            point,
+        )?;
+        let read = Self::read(&digits)?;
+        Some(if bare.is_some() {
+            Self {
+                digits: -read.digits,
+                ..read
+            }
+        } else {
+            read
         })
     }
 

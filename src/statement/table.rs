@@ -1,20 +1,22 @@
 //! Tables, as banks and payment services give them out: CSV, each with columns of its own.
 
 use super::{Days, Line, Statement, count_line, with_letters};
+use crate::decimal::grouped;
 use crate::entry::is_currency;
 use crate::error::Error;
 use crate::money::units;
 
 /// Where in a table what stands. Columns are counted from 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Columns {
     /// Between the columns: `;`, `,`, a tab.
     pub separator: char,
     /// Rows before the heads, or before the first line if there are no heads.
     pub skip: usize,
-    /// Rows at the end that are no lines: totals. If one of them can be read as a line, the file is damaged. They become [`Statement::notes`], as those before the heads.
+    /// Rows at the end that are no lines: totals. If one of them has a day as lines have, the file is damaged; also if the days are not in the first column and the last of these rows has no end, as it could be half a line. They become [`Statement::notes`], as those before the heads.
     pub foot: usize,
-    /// What stands over the columns. Those that are used are compared, so that a file that has changed is not read wrongly. Empty if there are none.
+    /// What stands over the columns, one for each. Those that are used are compared, so that a file that has changed is not read wrongly; and no line has more cells or fewer. Empty if there are none.
     pub heads: Vec<String>,
     /// How days are written.
     pub days: Days,
@@ -46,6 +48,8 @@ pub struct Columns {
 
 /// How a table says how much, and which way it went.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Amount {
     /// In one column: what went out is below nought.
     One(usize),
@@ -188,34 +192,8 @@ pub(super) fn amount(text: &str, point: char, currency: &str) -> Option<i64> {
             text = bare;
         }
     }
-    let (whole, part) = text.split_once(point).unwrap_or((text, ""));
-    let between = |c: char| {
-        c != point
-            && matches!(
-                c,
-                '.' | ',' | ' ' | '\'' | '\u{2019}' | '\u{a0}' | '\u{202f}'
-            )
-    };
-    let mut groups = whole.split(between);
-    let first = groups.next().unwrap_or("");
-    let mut digits = first.to_owned();
-    let groups: Vec<&str> = groups.collect();
-    for (n, group) in groups.iter().enumerate() {
-        // The last has three digits; in India the others have two.
-        let is_last = n + 1 == groups.len();
-        if group.len() != 3 && (is_last || group.len() != 2) || first.is_empty() || first.len() > 3
-        {
-            return None;
-        }
-        digits.push_str(group);
-    }
-    if digits.is_empty() && !part.is_empty() {
-        digits.push('0');
-    }
-    if !part.bytes().all(|b| b.is_ascii_digit()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let amount = units(&format!("{digits}.{part}"), currency)?;
+    let digits = grouped(text, point)?;
+    let amount = units(&digits, currency)?;
     Some(if less { -amount } else { amount })
 }
 
@@ -242,7 +220,67 @@ impl Columns {
     pub(super) fn is_more(&self, row: &Row) -> bool {
         let is_text = |n: &usize| self.texts.contains(n);
         let filled = |n: &usize| !row.cell(*n).is_empty();
-        (0..row.cells.len()).filter(filled).all(|n| is_text(&n)) && self.texts.iter().any(filled)
+        // It goes as far as the day would stand, or something may be missing.
+        row.cells.len() > self.booked
+            && (0..row.cells.len()).filter(filled).all(|n| is_text(&n))
+            && self.texts.iter().any(filled)
+    }
+
+    /// Whether it has a day as lines do, or what may be left of one; also where it would stand if one cell of so many was lost.
+    pub(super) fn has_day(&self, row: &Row, width: usize) -> bool {
+        let said = row.cell(self.booked);
+        let is_piece = |c: char| c.is_ascii_digit() || matches!(c, '-' | '/' | '.');
+        // Run together with the cell behind it, too.
+        let is_run = |(n, c): (usize, char)| {
+            c.is_alphanumeric() && said.get(..n).is_some_and(|d| self.days.read(d).is_some())
+        };
+        // Totals leave gaps.
+        let is_less = row.cells.len() + 1 == width;
+        let is_day = |n: usize| self.days.read(row.cell(n)).is_some();
+        is_day(self.booked)
+            || is_less && self.booked > 0 && is_day(self.booked - 1)
+            || is_less && width > 3 && row.cells.iter().all(|c| !c.trim().is_empty())
+            || said.char_indices().skip(6).take(6).any(is_run)
+            || !said.is_empty() && said.chars().all(is_piece)
+    }
+
+    /// Whether the last cell of the last row says less than those above it: `3.108` of `3.108,41`, or half a day.
+    fn is_short(&self, row: &Row, text: &str) -> bool {
+        let n = row.cells.len() - 1;
+        let money = self.amount.columns().into_iter().chain(self.balance);
+        let mut money = money.filter(|c| *c == n).peekable();
+        let is_day = n == self.booked || Some(n) == self.valued;
+        // How many digits stand behind the point, or how long it is.
+        let size = |cell: &str| {
+            let digits = |t: &str| t.bytes().filter(u8::is_ascii_digit).count();
+            if is_day {
+                cell.len()
+            } else {
+                cell.split_once(self.point)
+                    .map_or(0, |(_, part)| digits(part))
+            }
+        };
+        if row.cell(n).is_empty() || money.peek().is_none() && !is_day {
+            return false;
+        }
+        let rows = Rows {
+            text: text.get(..row.at).unwrap_or(""),
+            at: 0,
+            separator: self.separator,
+        };
+        let head = self.skip + usize::from(!self.heads.is_empty());
+        let above = rows.skip(head).filter_map(Result::ok);
+        let mut above = above
+            .filter(|r| !r.cell(n).is_empty() && !self.is_more(r))
+            .map(|r| size(r.cell(n)));
+        // As all of them have; if there are none, as many as the currency has.
+        let is = size(row.cell(n));
+        match above.next() {
+            Some(first) => is < first && above.all(|s| s == first),
+            // A day with a short year may be one that breaks off.
+            None if is_day => is < 9,
+            None => is < crate::money::decimals(&self.currency) as usize,
+        }
     }
 
     fn line(&self, row: &Row) -> Option<Line> {
@@ -308,7 +346,9 @@ impl Amount {
     }
 }
 
-/// Reads a table whose columns are described; [`columns`](super::columns()) proposes the description. If balances are said, `adds_up` tells whether each follows from the one before it, the oldest line first or last.
+/// Reads a table whose columns are described; [`columns`](super::columns()) proposes the description.
+///
+/// Every row has as many cells as the others, or something is missing in it: then the file is [`Error::Damaged`]. If balances are said, `adds_up` tells whether each follows from the one before it, the oldest line first or last.
 pub fn table(file: &[u8], columns: &Columns, lines: usize) -> Result<Statement, Error> {
     if !matches!(columns.point, '.' | ',') || columns.separator == '"' || columns.separator == '\n'
     {
@@ -336,10 +376,12 @@ fn read(text: &str, columns: &Columns, lines: usize) -> Result<Statement, Error>
     if !columns.heads.is_empty() {
         let row = rows.next().ok_or(Error::Damaged(text.len()))??;
         let differs = |n: &usize| columns.heads.get(*n).map_or("", |h| h.trim()) != row.cell(*n);
-        if let Some(n) = columns.used().find(differs) {
-            return Err(Error::OtherHeads(n));
+        if let Some(n) = columns.used().filter(differs).min() {
+            return Err(Error::OtherHeads(n, row.cell(n).to_owned()));
         }
     }
+    let mut widths = Widths::new(columns);
+    let mut last: Option<Row> = None;
     let mut count = 0;
     let mut waiting = std::collections::VecDeque::new();
     let mut balances = Vec::new();
@@ -355,6 +397,7 @@ fn read(text: &str, columns: &Columns, lines: usize) -> Result<Statement, Error>
             columns.texts.iter().for_each(|n| line.text(row.cell(*n)));
             continue;
         }
+        widths.check(&row)?;
         count_line(&mut count, lines)?;
         let line = columns.line(&row).ok_or(Error::Damaged(row.at))?;
         if let Some(said) = columns
@@ -366,10 +409,28 @@ fn read(text: &str, columns: &Columns, lines: usize) -> Result<Statement, Error>
             balances.push((out.lines.len(), balance.ok_or(Error::Damaged(row.at))?));
         }
         out.lines.push(line);
+        if columns.foot == 0 {
+            last = Some(row);
+        }
     }
+    widths.only(&out.lines, columns)?;
+    // Without an end of its line it may break off.
+    if let Some(row) = last.filter(|_| !text.ends_with('\n')) {
+        let is_last = |(n, _): &(usize, i64)| n + 1 == out.lines.len();
+        let has_balance = balances.iter().any(is_last);
+        if columns.is_short(&row, text)
+            || !has_balance && balances.len() > 1 && balances.len() + 1 == out.lines.len()
+        {
+            return Err(Error::Damaged(row.at));
+        }
+    }
+    let mut rest = waiting.len();
+    let width = widths.is.map_or(0, |(width, _)| width);
     for row in waiting {
-        // A line is never lost among them.
-        if columns.line(&row).is_some() {
+        // A line is never lost among them, nor half of one: without an end nobody knows whether a day would follow.
+        rest -= 1;
+        let is_open = columns.booked > 0 && rest == 0 && !text.ends_with('\n');
+        if columns.has_day(&row, width) || is_open {
             return Err(Error::Damaged(row.at));
         }
         out.note(&row.whole());
@@ -396,6 +457,47 @@ fn read(text: &str, columns: &Columns, lines: usize) -> Result<Statement, Error>
         }
     }
     Ok(out)
+}
+
+/// How many cells a row has: as many as the first line, and that is no more than there are heads.
+struct Widths {
+    heads: usize,
+    /// With that of the first line it is known; where that begins.
+    is: Option<(usize, usize)>,
+}
+
+impl Widths {
+    fn new(columns: &Columns) -> Self {
+        Self {
+            heads: columns.heads.len(),
+            is: None,
+        }
+    }
+
+    /// Empty cells behind the last one do no harm.
+    fn check(&mut self, row: &Row) -> Result<(), Error> {
+        let count = row.cells.len();
+        let first = || {
+            let most = if self.heads == 0 { count } else { self.heads };
+            (count.min(most), row.at)
+        };
+        let (width, _) = *self.is.get_or_insert_with(first);
+        if count < width || (width..count).any(|n| !row.cell(n).is_empty()) {
+            return Err(Error::Damaged(row.at));
+        }
+        Ok(())
+    }
+
+    /// With one line only the heads can say how many there have to be.
+    fn only(&self, lines: &[Line], columns: &Columns) -> Result<(), Error> {
+        let named = columns.heads.iter().rposition(|h| !h.trim().is_empty());
+        match (self.is, lines) {
+            (Some((width, at)), [_]) if width < named.map_or(0, |n| n + 1) => {
+                Err(Error::Damaged(at))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 pub(super) struct Chain {

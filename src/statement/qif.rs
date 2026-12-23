@@ -8,6 +8,8 @@ use crate::money::units;
 
 /// How a day of numbers is written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Days {
     /// `2026-12-31`
     #[default]

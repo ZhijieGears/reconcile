@@ -7,23 +7,31 @@ use crate::keys::Map;
 
 /// What stands in a column, and how it is compared.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Field {
     /// Names the line: number of an article, of an account, line of an order. Several columns make one key together.
     Key,
     /// Compared letter by letter, but for blanks around it.
     Text,
-    /// Compared as a number, `12.50` is `12,5`; so much it may be off, `0.01`, empty for nothing. What is no number is compared as a text.
-    Number(String),
+    /// Compared as a number: `12.50` is `12.5`. What is no number is compared as a text, and has no [`Changed::by`].
+    Number {
+        /// What stands before the decimals, `.` or `,`, in the old list and in the new one: two systems may write them differently. Thousands may be set apart by the other one, a blank or `'`.
+        points: (char, char),
+        /// So much it may be off, `0.01`. Empty for nothing.
+        off: String,
+    },
     /// Not compared.
     Ignored,
 }
 
 /// A column that is another now.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Changed {
     /// Which, from 0.
     pub column: usize,
-    /// The new number less the old one. None if it is a text.
+    /// The new number less the old one. None if it is a text; in a column of numbers it says that one of the two is none, so look at it.
     pub by: Option<String>,
     /// Not more than it may be off.
     pub small: bool,
@@ -31,6 +39,7 @@ pub struct Changed {
 
 /// A line that is in both.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Change {
     /// Its place in the old list, from 0.
     pub old: usize,
@@ -42,6 +51,7 @@ pub struct Change {
 
 /// What became of a list. Every line is in one place only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Changes {
     /// In the new list only: places in it.
     pub came: Vec<usize>,
@@ -78,8 +88,13 @@ pub fn changes<T: AsRef<str>>(
     let mut off = Vec::with_capacity(fields.len());
     for field in fields {
         off.push(match field {
-            Field::Number(text) if !text.is_empty() => {
-                let off = Decimal::read(text).filter(|d| d.digits >= 0);
+            Field::Number { points, off } => {
+                let is_point = |c: char| matches!(c, '.' | ',');
+                if !is_point(points.0) || !is_point(points.1) {
+                    return Err(Error::BadRules("fields"));
+                }
+                let off = if off.is_empty() { "0" } else { off };
+                let off = Decimal::read(off).filter(|d| d.digits >= 0);
                 Some(off.ok_or(Error::BadRules("fields"))?)
             }
             _ => None,
@@ -165,12 +180,14 @@ fn same<T: AsRef<str>>(
     fields: &[Field],
     count: &mut usize,
 ) {
-    let said = |line: Option<&Vec<T>>| -> Vec<String> {
+    let said = |line: Option<&Vec<T>>, is_new: bool| -> Vec<String> {
         let all = line.into_iter().flatten().zip(fields);
         all.map(|(text, field)| match field {
             Field::Ignored => String::new(),
-            Field::Number(_) => {
-                Decimal::read(cell(text)).map_or_else(|| cell(text).to_owned(), |d| d.to_string())
+            Field::Number { points, .. } => {
+                let point = if is_new { points.1 } else { points.0 };
+                let number = Decimal::written(cell(text), point);
+                number.map_or_else(|| cell(text).to_owned(), |d| d.to_string())
             }
             _ => cell(text).to_owned(),
         })
@@ -179,11 +196,11 @@ fn same<T: AsRef<str>>(
     let mut left: Map<Vec<String>, Vec<usize>> = Map::default();
     // The first come first.
     for n in before.iter().rev() {
-        left.entry(said(old.get(*n))).or_default().push(*n);
+        left.entry(said(old.get(*n), false)).or_default().push(*n);
     }
     let mut gone = Vec::new();
     after.retain(|n| {
-        let found = left.get_mut(&said(new.get(*n))).and_then(Vec::pop);
+        let found = left.get_mut(&said(new.get(*n), true)).and_then(Vec::pop);
         gone.extend(found);
         found.is_none()
     });
@@ -203,14 +220,26 @@ fn compared<T: AsRef<str>>(
         old.iter().zip(new).zip(fields.iter().zip(off)).enumerate()
     {
         let (old, new) = (cell(old), cell(new));
-        if old == new || matches!(field, Field::Key | Field::Ignored) {
+        // `1.234` may be two numbers, by the points.
+        let is_same = match field {
+            Field::Key | Field::Ignored => true,
+            Field::Text => old == new,
+            Field::Number { points, .. } => old == new && points.0 == points.1,
+        };
+        if is_same {
             continue;
         }
         let numbers = match field {
-            Field::Number(_) => Decimal::read(old).zip(Decimal::read(new)),
+            Field::Number { points, .. } => {
+                Decimal::written(old, points.0).zip(Decimal::written(new, points.1))
+            }
             _ => None,
         };
         let Some((old, new)) = numbers else {
+            // Both say nothing, or the same word.
+            if old == new {
+                continue;
+            }
             out.push(Changed {
                 column,
                 by: None,

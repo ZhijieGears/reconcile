@@ -9,6 +9,8 @@ use crate::names::{Name, large};
 
 /// What is like this goes there. What is empty or None does not matter; a rule with neither party nor words fits nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Assign {
     /// Where it goes: an account, a customer, a kind of cost. Whatever the caller wants to read here again.
     pub to: String,
@@ -30,6 +32,8 @@ pub struct Assign {
 
 /// How much has to speak for a rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Learn {
     /// So often it was decided so, at least.
     pub times: usize,
@@ -51,6 +55,7 @@ impl Default for Learn {
 
 /// A rule, and what speaks for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Learnt {
     /// The rule.
     pub rule: Assign,

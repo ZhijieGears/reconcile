@@ -27,7 +27,7 @@ pub use decide::{Assign, Learn, Learnt, assigned, learnt};
 pub use entry::{Discount, Doubt, Entry, Fee, Kind, Match, Outcome, Rate, Rules, Unsure};
 pub use error::{Error, Limit, Side};
 pub use matching::{reconcile, returned};
-pub use money::{decimals, units};
+pub use money::{decimals, units, written};
 pub use names::alike;
 #[cfg(feature = "statements")]
 pub use statement::{

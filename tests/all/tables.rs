@@ -72,7 +72,10 @@ fn a_table_of_a_german_bank() {
     assert_eq!((read.adds_up(), read.opening), (Some(false), None));
     // Other columns than described are not read.
     let other = GERMAN.replace(";Saldo;Währung;Betrag", ";Betrag;Währung;Saldo");
-    assert_eq!(table(other.as_bytes(), c, 100), Err(Error::OtherHeads(6)));
+    assert_eq!(
+        table(other.as_bytes(), c, 100),
+        Err(Error::OtherHeads(6, "Betrag".into()))
+    );
 }
 
 #[test]
@@ -515,4 +518,168 @@ fn two_columns_of_which_one_is_empty_or_nobody_says_which() {
         (amounts(&read), &proposal.unsure[..]),
         (vec![-666, 100_000], &["amount"][..])
     );
+}
+
+/// Whatever is cut off, or loses what stands between two cells, is told; or what is left is right.
+#[test]
+fn a_row_that_is_not_whole_is_never_skipped() {
+    let with_balance = "Date;Description;Amount;Balance
+02.12.2026;RE-2026-1001;1.250,00;2.250,00
+03.12.2026;RE-2026-1002;-50,00;2.200,00
+04.12.2026;Fee;-10,50;2.189,50
+05.12.2026;RE-2026-1003;3.108,41;5.297,91
+";
+    let amount_last = "Date;Description;Amount
+02.12.2026;RE-2026-1001;1.250,00
+03.12.2026;RE-2026-1002;-50,00
+04.12.2026;Fee;-10,50
+05.12.2026;RE-2026-1003;3.108,41
+";
+    let day_last = "Description;Amount;Balance;Date
+RE-2026-1001;1.250,00;2.250,00;02.12.2026
+RE-2026-1002;-50,00;2.200,00;03.12.2026
+Fee;-10,50;2.189,50;04.12.2026
+RE-2026-1003;3.108,41;5.297,91;15.12.2026
+";
+    for file in [with_balance, amount_last, day_last] {
+        let kept = columns(file.as_bytes(), "EUR").unwrap().columns;
+        let whole = table(file.as_bytes(), &kept, 100).unwrap().lines;
+        assert_eq!(whole.len(), 4);
+        // With the description that was kept, and with a new one each time.
+        let check = |bad: &str, what: &str| {
+            let anew = columns(bad.as_bytes(), "EUR").and_then(|p| {
+                // Of one line alone nobody can say how the file is made.
+                let is_told = p.unsure.contains(&"heads")
+                    || p.unsure.contains(&"rows")
+                    || bad.lines().count() < 3;
+                if is_told {
+                    Err(Error::UnknownFormat)
+                } else {
+                    Ok(p.columns)
+                }
+            });
+            for (columns, name) in [(Ok(kept.clone()), "kept"), (anew, "anew")] {
+                let Ok(read) = columns.and_then(|c| table(bad.as_bytes(), &c, 100)) else {
+                    continue;
+                };
+                let lines = read.lines.len();
+                let is_right = whole.get(..lines) == Some(&read.lines[..])
+                    && read.notes.is_empty()
+                    && bad.lines().count() == lines + 1;
+                assert!(
+                    is_right || read.adds_up() == Some(false),
+                    "{name}, {what}: {bad:?} {read:?}"
+                );
+            }
+        };
+        for end in 1..file.len() {
+            check(&file[..end], "cut");
+        }
+        for (at, _) in file.match_indices([';', '\n']) {
+            let bad = format!("{}{}", &file[..at], &file[at + 1..]);
+            check(&bad, "nothing between");
+        }
+    }
+}
+
+/// Totals at the end are no lines; half a line is no total.
+#[test]
+fn half_a_line_is_no_total() {
+    let file =
+        "Date;Text;Amount\n2026-12-01;RE-1001;12.50\n2026-12-02;RE-1002;7.50\nTotal;;20.00\n";
+    let kept = columns(file.as_bytes(), "EUR").unwrap().columns;
+    assert_eq!(kept.foot, 1);
+    let end = file.find(";RE-1002").unwrap();
+    for bad in [&file[..end], &file[..end - 1], &file[..end + 5]] {
+        let read = table(bad.as_bytes(), &kept, 100);
+        assert_eq!(
+            read,
+            Err(Error::Damaged(file.find("2026-12-02").unwrap())),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn cells_too_many_or_too_few() {
+    let head = "Date;Text;Amount;Remark\n";
+    let read = |rows: &str| {
+        let file = format!("{head}{rows}");
+        let kept = columns(
+            format!("{head}2026-12-01;RE-1001;12.50;x\n").as_bytes(),
+            "EUR",
+        );
+        table(file.as_bytes(), &kept.unwrap().columns, 100).map(|s| s.lines.len())
+    };
+    assert_eq!(read("2026-12-01;RE-1001;12.50;x\n"), Ok(1));
+    // Nothing in more cells does no harm; something does.
+    assert_eq!(read("2026-12-01;RE-1001;12.50;x;;\n"), Ok(1));
+    assert_eq!(
+        read("2026-12-01;RE-1001;12.50;x;y\n"),
+        Err(Error::Damaged(head.len()))
+    );
+    // Some banks leave out the last ones, if they do it in all lines.
+    assert_eq!(
+        read("2026-12-01;RE-1001;12.50\n2026-12-02;RE-1002;7.50\n"),
+        Ok(2)
+    );
+    assert_eq!(
+        read("2026-12-01;RE-1001;12.50\n"),
+        Err(Error::Damaged(head.len()))
+    );
+}
+
+#[test]
+fn the_first_other_head_and_what_it_is() {
+    let kept = columns(b"Date;Text;Amount\n2026-12-01;RE-1001;12.50\n", "EUR").unwrap();
+    let read = table(
+        b"Day;Info;Sum\n2026-12-01;RE-1001;12.50\n",
+        &kept.columns,
+        9,
+    );
+    let error = read.unwrap_err();
+    assert_eq!(error, Error::OtherHeads(0, "Day".into()));
+    assert_eq!(error.to_string(), "other_heads: 0 Day");
+}
+
+#[test]
+fn two_bytes_for_each_letter() {
+    let file = "Datum;Text;Betrag\n2026-12-01;Müller 😀 RE-1001;12,50\n2026-12-02;x;7,50\n";
+    let whole = columns(file.as_bytes(), "EUR").unwrap();
+    let want = table(file.as_bytes(), &whole.columns, 9).unwrap();
+    let little = |text: &str| {
+        text.encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<u8>>()
+    };
+    let big = |text: &str| {
+        text.encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<u8>>()
+    };
+    for (mark, of) in [
+        (&b"\xFF\xFE"[..], &little as &dyn Fn(&str) -> Vec<u8>),
+        (b"\xFE\xFF", &big),
+        (b"", &little),
+        (b"", &big),
+    ] {
+        let wide = |text: &str| [mark, &of(text)].concat();
+        assert_eq!(columns(&wide(file), "EUR").unwrap(), whole);
+        assert_eq!(table(&wide(file), &whole.columns, 9).unwrap(), want);
+        // Where something is wrong is a place in the file.
+        let bad = file.replace("7,50", "7,5x");
+        let units = file[..file.find("2026-12-02").unwrap()]
+            .encode_utf16()
+            .count();
+        assert_eq!(
+            table(&wide(&bad), &whole.columns, 9),
+            Err(Error::Damaged(mark.len() + 2 * units))
+        );
+        let mut odd = wide(file);
+        odd.push(b'1');
+        assert_eq!(
+            table(&odd, &whole.columns, 9),
+            Err(Error::Damaged(odd.len() - 1))
+        );
+    }
 }

@@ -23,6 +23,8 @@ pub use table::{Amount, Columns, table};
 
 /// What a bank says about an account and some days. Amounts are in the smallest unit of the currency; what goes out is below nought.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Statement {
     /// The account, as the bank writes it: an IBAN, or bank and account number.
     pub account: String,
@@ -48,6 +50,8 @@ pub struct Statement {
 
 /// A line of a statement.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Line {
     /// Above nought if it came in, below if it went out.
     pub amount: i64,
@@ -177,6 +181,9 @@ fn count_line(count: &mut usize, most: usize) -> Result<(), Error> {
 
 /// Reads the statements in a file: camt.052, camt.053 and camt.054 of any version, MT940 and MT942, OFX and QFX, BAI2, CODA, CFONB 120 and Norma 43; what it is it sees by itself. `lines` is how many there may be in all, each payment of a collective booking counted.
 pub fn statements(file: &[u8], lines: usize) -> Result<Vec<Statement>, Error> {
+    if let Some(wide) = Wide::of(file) {
+        return wide.read(|text| statements(text.as_bytes(), lines));
+    }
     let begin = file.strip_prefix(MARK).unwrap_or(file).trim_ascii_start();
     let head = begin.get(..2000).unwrap_or(begin);
     let has = |what: &[u8]| head.windows(what.len()).any(|w| w == what);
@@ -221,12 +228,71 @@ const MARK: &[u8] = b"\xEF\xBB\xBF";
 /// Windows-1252 from 0x80 on, where it is not the same as Unicode.
 const WINDOWS: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
 
-/// Reads a file as text: UTF-8, else one byte each as Western Europe has them. XML says itself what it is. Where something is damaged is a place in the file, not in the text.
+/// A file in UTF-16: two bytes or four for each letter, as some programs save tables.
+struct Wide {
+    units: Vec<u16>,
+    /// Bytes before the first letter.
+    before: usize,
+    /// Whether half a letter is left over at the end.
+    is_cut: bool,
+}
+
+impl Wide {
+    /// None if it is not in UTF-16: it says so by its first two bytes, or every other byte is nought.
+    fn of(file: &[u8]) -> Option<Self> {
+        let (before, big) = match file {
+            [0xFF, 0xFE, ..] => (2, false),
+            [0xFE, 0xFF, ..] => (2, true),
+            [a, 0, b, 0, ..] if *a != 0 && *b != 0 => (0, false),
+            [0, a, 0, b, ..] if *a != 0 && *b != 0 => (0, true),
+            _ => return None,
+        };
+        let (pairs, rest) = file.get(before..)?.as_chunks::<2>();
+        let unit = |pair: &[u8; 2]| {
+            if big {
+                u16::from_be_bytes(*pair)
+            } else {
+                u16::from_le_bytes(*pair)
+            }
+        };
+        Some(Self {
+            units: pairs.iter().map(unit).collect(),
+            before,
+            is_cut: !rest.is_empty(),
+        })
+    }
+
+    /// Where something is damaged is a place in the file, not in the text.
+    fn read<T>(&self, read: impl FnOnce(&str) -> Result<T, Error>) -> Result<T, Error> {
+        let mut text = String::with_capacity(self.units.len());
+        let mut at = self.before;
+        for letter in char::decode_utf16(self.units.iter().copied()) {
+            let letter = letter.map_err(|_| Error::Damaged(at))?;
+            at += 2 * letter.len_utf16();
+            text.push(letter);
+        }
+        if self.is_cut {
+            return Err(Error::Damaged(at));
+        }
+        read(&text).map_err(|error| match error {
+            Error::Damaged(at) => {
+                let units = text.get(..at).map_or(at, |t| t.encode_utf16().count());
+                Error::Damaged(self.before + 2 * units)
+            }
+            error => error,
+        })
+    }
+}
+
+/// Reads a file as text: UTF-8 or UTF-16, else one byte each as Western Europe has them. XML says itself what it is. Where something is damaged is a place in the file, not in the text.
 fn with_letters<T>(
     file: &[u8],
     xml: bool,
     read: impl FnOnce(&str) -> Result<T, Error>,
 ) -> Result<T, Error> {
+    if let Some(wide) = Wide::of(file) {
+        return wide.read(read);
+    }
     let bare = file.strip_prefix(MARK).unwrap_or(file);
     let before = file.len() - bare.len();
     let moved = |error, place: &dyn Fn(usize) -> usize| match error {

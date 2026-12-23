@@ -318,7 +318,7 @@ use reconcile::{Field, changes};
 
 let old = [["A1", "Bolt", "1.50"], ["A2", "Nut", "0.10"], ["A3", "Pin", "2.00"]].map(Vec::from);
 let new = [["A3", "Pin", "2.01"], ["A1", "Bolt", "1.75"], ["A4", "Ring", "3"]].map(Vec::from);
-let out = changes(&old, &new, &[Field::Key, Field::Text, Field::Number("0.01".into())])?;
+let out = changes(&old, &new, &[Field::Key, Field::Text, Field::Number { points: ('.', '.'), off: "0.01".into() }])?;
 assert_eq!((&out.came[..], &out.went[..]), (&[2][..], &[1][..])); // places in the new and in the old list
 let one = &out.changed[0];
 assert_eq!((one.old, one.new, one.columns[0].column, one.columns[0].by.as_deref()), (0, 1, 2, Some("0.25")));

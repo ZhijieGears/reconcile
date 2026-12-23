@@ -4,6 +4,8 @@
 mod banks;
 mod differences;
 mod doubts;
+#[cfg(feature = "serde")]
+mod kept;
 mod known;
 mod lists;
 mod matching;
