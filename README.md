@@ -158,17 +158,17 @@ assert_eq!(why, [vec![(Kind::Discount, -20_00)], vec![(Kind::Fee, -1_65)], vec![
 
 `Kind`, with `code()`: `Discount`, `Fee`, `Small` (within `difference`), `Rate` (another rate, within its `percent`), `Part`; and what is only said to help, and never certain: `Late` (a discount, but too late), `Swapped` (191 for 119), `Sign` (one in, one out).
 
-How often is that wrong? On four made lists of 5,750 invoices with 4,750 payments, with typing mistakes, wrong numbers, parts, discounts, fees and strangers in them, of about 4,260 payments that belong to an invoice:
+How often is that wrong? On four made lists of about 5,750 invoices with 4,750 payments, with typing mistakes, numbers of others, parts, discounts, fees, dollars and strangers in them, of about 4,260 payments that belong to an invoice, in each list:
 
 | Rules | Certain | Of these wrong |
 | --- | --- | --- |
 | None, no discounts said | 1,390 to 1,460 | 0 |
-| Discounts said | 2,070 to 2,110 | 0 |
-| Fees and rates, too | 2,780 to 2,850 | 0 |
-| `partial`, too | 3,150 to 3,240 | 1 in all four lists |
-| `party`, too | 360 more | about 115 of these |
+| None, discounts said | 2,070 to 2,110 | 0 |
+| And `fees` and `rates` | 2,780 to 2,850 | 0 |
+| Instead `partial` | 3,150 to 3,240 | 1 in one of the lists |
+| Instead `party` | 2,430 to 2,500 | 111 to 121: all of strangers, whose invoice was not in the list |
 
-Most of the others are among the ways of `unsure`; in neither were about 60.
+But for 35 to 70, all others are among the ways of `unsure`.
 
 ## How it decides
 
@@ -253,7 +253,7 @@ assert_eq!(entries[0].texts, ["RE-2026-0815"]);
 | CFONB 120 | France | Yes |
 | Norma 43 (AEB43) | Spain | Yes |
 | QIF, by `qif(file, currency, days, lines)` | Programs for money at home | No |
-| CSV, by `table(file, &columns, lines)` | Everywhere | If there is a column with balances |
+| CSV, by `table(file, &columns, lines)` | Everywhere | If there is a column with balances: each has to follow from the one before |
 
 | Field of `Statement` | |
 | --- | --- |
@@ -326,7 +326,7 @@ assert_eq!(out.close.len(), 1);                                  // the pin: wit
 # Ok::<(), reconcile::Error>(())
 ```
 
-One `Field` for each column: `Key` (several make one together), `Text`, `Number(tolerance)`, `Ignored`. Blanks around a text do not count, nor how a number is written: `12.50` is `12,5`. `Changes { came, went, changed: Vec<Change>, close: Vec<Change>, same: usize, twice }`; `Change { old, new, columns: Vec<Changed { column, by: Option<String>, small: bool }> }`. **Look at `twice`:** lines whose key is there more than once, or empty, and which are not the same; which of them is which nobody can say.
+One `Field` for each column: `Key` (several make one together), `Text`, `Number(tolerance)`, `Ignored`. Blanks around a text do not count, nor how a number is written: `12.50` is `12,5`, but nothing may stand between thousands. `Changes { came, went, changed: Vec<Change>, close: Vec<Change>, same: usize, twice }`; `Change { old, new, columns: Vec<Changed { column, by: Option<String>, small: bool }> }`. **Look at `twice`:** lines whose key is there more than once, or empty, and which are not the same; which of them is which nobody can say.
 
 ## Ordered, come, billed
 
@@ -382,7 +382,9 @@ assert_eq!(assigned(&[paid(-820_00, "April", "Haus & Grund GmbH")], &rules, &Rul
 # Ok::<(), reconcile::Error>(())
 ```
 
-A rule, `Assign { to, party, words, without, comes, currency, from, until }`, may also be written by hand: `to` is whatever you want to read again; a party by its name, however it is written; words that all have to stand there, and `without` none of these; whether it `comes` in; `from` and `until` which amount, without its sign. If the rules that fit an entry go to different places, let somebody decide. `Learn { times: 3, percent: 100, entries: 200_000 }`: with 90 instead of 100, one of ten may have gone elsewhere; `Learnt { rule, agree, against, amounts }` says which.
+A rule, `Assign { to, party, words, without, comes, currency, from, until }`, may also be written by hand: `to` is whatever you want to read again; a party by its name, however it is written; words that all have to stand there, and `without` none of these; whether it `comes` in; `from` and `until` which amount, without its sign. If the rules that fit an entry go to different places, let somebody decide. `Learn { times: 3, percent: 100, entries: 200_000 }`: with 90 instead of 100, one of ten may have gone elsewhere; `Learnt { rule, agree, against, amounts }` says which. Words are what stands between blanks and signs: of a Chinese sentence only the whole is one.
+
+How good that is: of 4,000 made decisions, one in fifty of them a mistake, the usual `Learn` made rules that then put 1,550 to 1,740 of the next 4,000 right, 0 to 3 wrong, and left the others open; with 90 it was 3,460 to 3,600 right and 70 to 90 wrong.
 
 ## Small things
 
@@ -408,9 +410,37 @@ A rule, `Assign { to, party, words, without, comes, currency, from, until }`, ma
 
 ## Limits
 
+Measured on one core of a laptop (Intel i5-12450H), optimised build; invoices against payments, of which a tenth came in two parts and a tenth without a number; files with 100,000 lines:
+
+| `reconcile` | Time | Memory with the lists themselves |
+| --- | --- | --- |
+| 1,000 with 1,100 | 3 ms | 4 MB |
+| 10,000 with 11,000 | 35 ms | 20 MB |
+| 50,000 with 55,000 | 0.22 s | 93 MB |
+| 200,000 with 220,000 | 1.1 s | 340 MB |
+
+| Others | Time |
+| --- | --- |
+| `duplicates` in 220,000 | 0.15 s |
+| `statements`: camt.053 of 31 MB, OFX, MT940, BAI2 | 0.3 s, 0.1 s, 0.09 s, 0.03 s |
+| `table`; `columns`, of any size | 0.06 s; 0.06 s |
+| `changes` of 200,000 lines | 0.10 s |
+| `three_way` with 200,000 lines in each list | 0.3 s |
+| `learnt` from 200,000 decisions; `assigned` with 5,000 rules | 0.5 s; 0.4 s |
+
+`changes` takes 5,000,000 lines and 1,000 columns, `three_way` 1,000,000 lines in each list. To a program `reconcile` adds 0.6 MB, `statements` 0.2 MB more, `table` with `columns` 0.13 MB, each of the others less than 0.1 MB.
+
 Time grows with the entries, not with their square. In the worst case, when very many have the same number or amount, `steps` ends it after about a second, and `cut` says so.
 
 It uses one core and starts no threads; give long lists to a background task.
+
+## What it was checked against
+
+- Some 190 example files of open projects: amounts and days are the same as those of `mt-940` (32 files; but for one line taken back, whose sign that has the wrong way round), `ofxparse` (36), `bai2` (7), `quiffen` (18), `php-coda-parser` (6) and `Cfonb.NET` (1) wherever both read them. All Norma 43 files add up but two, one made up and one cut.
+- 38 tables of banks from three open projects: day, amount and sign were proposed right, or told to be unsure; three with nothing but `1111/11/11` for a day were refused.
+- Files cut, with bytes changed at random and with a record missing: an error or `adds_up()` not `Some(true)`, never a panic.
+
+**Not checked:** files right from the banks of customers; CODA of version 2.4 and later, whose description could not be had; QIF of other programs than Quicken in other languages. Before you use a format for the first time, compare one statement with what the bank shows.
 
 ## Why not other libraries
 

@@ -493,6 +493,9 @@ fn rules_that_cannot_be() {
         }),
         Error::TooLarge(Limit::Entries)
     );
+    let long = [(gone(1, &"a".repeat(10_001), ""), String::new())];
+    let found = learnt(&long, &Learn::default());
+    assert_eq!(found, Err(Error::TooLarge(Limit::Letters)));
     let rules = vec![
         Assign {
             words: vec!["a".into()],

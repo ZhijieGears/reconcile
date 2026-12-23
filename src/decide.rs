@@ -102,6 +102,9 @@ impl Seen {
     }
 }
 
+/// Bytes of the texts and parties of a decision at most.
+const LETTERS: usize = 10_000;
+
 /// Whether it is a party or a word, which one, and whether it came in.
 type Sign = (bool, String, bool);
 
@@ -174,7 +177,7 @@ pub fn assigned(
 
 /// Proposes rules from what was decided before: entries, and where each of them went. A party that always goes to one place, else a word that does; and whether it comes in or goes out, if all did the same.
 ///
-/// The strongest come first, and those that say nothing new are left out. They are proposals: a rule becomes one when somebody says so, and is given to [`assigned`].
+/// An entry may have 10,000 bytes of texts and parties. The strongest rules come first, and those that say nothing new are left out. They are proposals: a rule becomes one when somebody says so, and is given to [`assigned`].
 pub fn learnt(decided: &[(Entry, String)], learn: &Learn) -> Result<Vec<Learnt>, Error> {
     if learn.times == 0 {
         return Err(Error::BadRules("times"));
@@ -184,6 +187,13 @@ pub fn learnt(decided: &[(Entry, String)], learn: &Learn) -> Result<Vec<Learnt>,
     }
     if decided.len() > learn.entries.min(u32::MAX as usize / 4) {
         return Err(Error::TooLarge(Limit::Entries));
+    }
+    let letters = |(e, _): &(Entry, String)| {
+        let texts = e.texts.iter().chain(&e.parties);
+        texts.map(String::len).sum::<usize>()
+    };
+    if decided.iter().any(|d| letters(d) > LETTERS) {
+        return Err(Error::TooLarge(Limit::Letters));
     }
     // The decisions that have it.
     let mut all: Map<Sign, Vec<u32>> = Map::default();

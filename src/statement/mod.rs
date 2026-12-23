@@ -4,6 +4,7 @@ mod bai2;
 mod camt;
 mod cfonb;
 mod coda;
+mod columns;
 mod fixed;
 mod mt940;
 mod norma43;
@@ -16,8 +17,9 @@ use jiff::civil::Date;
 use crate::entry::Entry;
 use crate::error::{Error, Limit};
 
+pub use columns::{Proposal, columns};
 pub use qif::{Days, qif};
-pub use table::{Amount, Columns, Proposal, columns, table};
+pub use table::{Amount, Columns, table};
 
 /// What a bank says about an account and some days. Amounts are in the smallest unit of the currency; what goes out is below nought.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

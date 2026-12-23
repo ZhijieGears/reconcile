@@ -487,9 +487,28 @@ fn which_currency_the_amount_is_in() {
         (read.currency.as_str(), amounts(&read), proposal.proven),
         ("CHF", vec![-500], false)
     );
+    assert_eq!(proposal.columns.amount, Amount::Two { into: 2, out: 3 });
     // One balance alone proves nothing.
     assert_eq!(
         (read.opening, read.closing, read.adds_up()),
         (None, Some(788_198), None)
+    );
+}
+
+#[test]
+fn two_columns_of_which_one_is_empty_or_nobody_says_which() {
+    // Only money that went out: it is not taken for money that came in.
+    let (proposal, read) =
+        found("Date;Details;Withdrawals;Deposits\n31/12/2026;SHOP;6.66;\n31/12/2026;BANK;1.00;\n");
+    assert_eq!(
+        (&proposal.columns.amount, &proposal.unsure[..]),
+        (&Amount::Two { into: 3, out: 2 }, &[][..])
+    );
+    assert_eq!(amounts(&read), [-666, -100]);
+    // Without heads both ways can be.
+    let (proposal, read) = found("31.12.2026;SHOP;;6,66\n31.12.2026;SALARY;1000,00;\n");
+    assert_eq!(
+        (amounts(&read), &proposal.unsure[..]),
+        (vec![-666, 100_000], &["amount"][..])
     );
 }

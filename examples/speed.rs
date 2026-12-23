@@ -152,8 +152,6 @@ fn others() {
 }
 
 fn main() {
-    files();
-    others();
     for count in [1_000_u64, 10_000, 50_000, 200_000] {
         let mut dice = 88_172_645_463_325_252_u64;
         let mut next = |below: u64| {
@@ -234,4 +232,7 @@ fn main() {
             high(),
         );
     }
+    // Behind it, for the memory is the most there ever was.
+    files();
+    others();
 }
