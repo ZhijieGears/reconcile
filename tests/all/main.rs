@@ -1,9 +1,17 @@
 //! Everything together, as those who use it see it.
 
+#[cfg(feature = "statements")]
+mod banks;
+mod differences;
 mod known;
+mod lists;
 mod matching;
+mod names;
+mod returned;
 #[cfg(feature = "statements")]
 mod statements;
+#[cfg(feature = "statements")]
+mod tables;
 
 use jiff::civil::Date;
 use reconcile::Entry;
@@ -19,5 +27,6 @@ fn entry(amount: i64, day: i32, numbers: &[&str], texts: &[&str], parties: &[&st
         numbers: all(numbers),
         texts: all(texts),
         parties: all(parties),
+        ..Entry::default()
     }
 }

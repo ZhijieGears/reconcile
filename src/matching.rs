@@ -4,136 +4,14 @@ use std::cmp::Reverse;
 
 use jiff::civil::Date;
 
-use crate::error::{Error, Limit, Side};
+use crate::entry::{Doubt, Entry, Kind, Match, Outcome, Rules, Unsure, check_list, check_rules};
+use crate::error::{Error, Side};
+use crate::few::Few;
+use crate::fit::{Fits, Level, Money, More};
 use crate::groups::Groups;
-use crate::keys::{Keys, Map, key};
-
-/// One payment, order, invoice, or line of a bank statement.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Entry {
-    /// In the smallest unit of the currency: 1250 are 12.50 EUR. Both lists have to say in the same way what comes in and what goes out: what an invoice asks for and what is paid for it are both above nought, what is given back is below on both.
-    pub amount: i64,
-    /// Three capital letters: `EUR`.
-    pub currency: String,
-    /// The day.
-    pub date: Date,
-    /// Its own numbers: each names this one business in both lists. Order, invoice, delivery, reference of a payment. Not the number of a customer or a contract, which come back every month: these are `parties`.
-    pub numbers: Vec<String>,
-    /// What somebody wrote, in which numbers of the other list may be: the purpose of a payment.
-    pub texts: Vec<String>,
-    /// Who it is with, in ways that are written the same in both lists: account number, customer number, name.
-    pub parties: Vec<String>,
-}
-
-/// What counts as the same, and how far to look.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rules {
-    /// So much two amounts may differ if a number says they belong together, in the smallest unit. For fees and discounts take what they are at most.
-    pub difference: i64,
-    /// Days between two entries that no number puts together, at most. If a number does, the days do not matter.
-    pub days: u32,
-    /// Letters and digits a number needs so that it is looked for in texts.
-    pub least: usize,
-    /// How many entries at most are tried together for one, if not all that have its number add up.
-    pub parts: usize,
-    /// Out of how many at most.
-    pub among: usize,
-    /// How many ways to list at most for what is unsure.
-    pub ways: usize,
-    /// Steps of trying in all. When they are used up what is left is not tried any more, never guessed.
-    pub steps: u64,
-    /// Entries in a list at most.
-    pub entries: usize,
-    /// Letters of all numbers, texts and parties of an entry at most.
-    pub letters: usize,
-}
-
-impl Default for Rules {
-    fn default() -> Self {
-        Self {
-            difference: 0,
-            days: 5,
-            least: 4,
-            parts: 5,
-            among: 40,
-            ways: 10,
-            steps: 50_000_000,
-            entries: 200_000,
-            letters: 10_000,
-        }
-    }
-}
-
-/// Entries that belong together, or may, by their places in the lists, from 0.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Match {
-    /// Of the first list.
-    pub left: Vec<usize>,
-    /// Of the second.
-    pub right: Vec<usize>,
-    /// The numbers they have in common, as they are written.
-    pub numbers: Vec<String>,
-    /// Who they have in common.
-    pub parties: Vec<String>,
-    /// Days from the first to the last.
-    pub days: u32,
-    /// The total of the second list less that of the first.
-    pub difference: i64,
-}
-
-/// Why it is not certain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Doubt {
-    /// Numbers and amounts agree, in several ways.
-    Several,
-    /// Some of the entries with the number add up, others are left.
-    Part,
-    /// Several on both sides, which only all together agree.
-    Group,
-    /// The numbers agree, the amounts do not.
-    Amount,
-    /// No number: only amount and day agree.
-    NoNumber,
-}
-
-impl Doubt {
-    /// Its name in small letters.
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Several => "several",
-            Self::Part => "part",
-            Self::Group => "group",
-            Self::Amount => "amount",
-            Self::NoNumber => "no_number",
-        }
-    }
-}
-
-/// Something for people to decide.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unsure {
-    /// Why.
-    pub doubt: Doubt,
-    /// The ways it can be, the likeliest first: at most one of those that share an entry is right.
-    pub ways: Vec<Match>,
-    /// There are more ways, or not all were tried.
-    pub more: bool,
-}
-
-/// How two lists go together. Every entry is in one place only.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Outcome {
-    /// Certain: a number and the amount agree, and there is no other way.
-    pub matched: Vec<Match>,
-    /// To be decided.
-    pub unsure: Vec<Unsure>,
-    /// Entries of the first list that go with nothing.
-    pub left: Vec<usize>,
-    /// Entries of the second list that go with nothing.
-    pub right: Vec<usize>,
-    /// [`Rules::steps`] were used up: what is matched is as certain as ever, but some of the rest was not looked at.
-    pub cut: bool,
-}
+use crate::keys::{Keys, Map, key, names_another};
+use crate::names::Name;
+use crate::search::Search;
 
 /// What is known of an entry so far.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,25 +22,63 @@ enum State {
 }
 
 /// An entry as it is reckoned with.
-struct Item {
+struct Item<'a> {
     /// Its place in the list it came in, and in which.
     from: usize,
     side: Side,
-    amount: i64,
-    currency: u32,
-    day: i32,
+    entry: &'a Entry,
+    money: Money,
     /// Numbers that are its own, then those its texts name.
-    own: Vec<u32>,
-    named: Vec<u32>,
-    parties: Vec<u32>,
+    own: Few,
+    named: Few,
+    parties: Few,
     state: State,
 }
 
+impl Item<'_> {
+    fn amount(&self) -> i64 {
+        self.money.amount
+    }
+
+    fn day(&self) -> i32 {
+        self.money.day
+    }
+}
+
+/// Somebody, as written somewhere.
+struct Party {
+    written: String,
+    /// The first of those whose names differ only in what does not count. None if it is no name.
+    alike: Option<u32>,
+}
+
 /// Entries that go together, by their places among the items.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Way {
-    left: Vec<u32>,
-    right: Vec<u32>,
+    left: Few,
+    right: Few,
+}
+
+impl Way {
+    /// One of a side with some of the other.
+    fn new(side: Side, one: u32, others: Vec<u32>) -> Self {
+        let (one, others) = (Few::from(vec![one]), others.into());
+        if side == Side::Left {
+            Self {
+                left: one,
+                right: others,
+            }
+        } else {
+            Self {
+                left: others,
+                right: one,
+            }
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = u32> {
+        self.left.iter().chain(self.right.iter()).copied()
+    }
 }
 
 /// Something for each side.
@@ -193,8 +109,8 @@ impl<T> Both<T> {
 /// Which items a number belongs to, and which name it in their texts.
 #[derive(Default)]
 struct Holders {
-    own: Both<Vec<u32>>,
-    named: Both<Vec<u32>>,
+    own: Both<Few>,
+    named: Both<Few>,
 }
 
 /// Pairs that one number may make: more than that, and it is no number of a business but of a customer, or `2026`. A payment for a hundred thousand orders is still one.
@@ -203,73 +119,69 @@ const PAIRS: usize = 100_000;
 /// Ways held at once: some 100 MB.
 const WAYS: usize = 1_000_000;
 
+/// So alike names are told as a hint.
+const ALIKE: u8 = 85;
+
+/// Of so many times the ways that are listed those with a like name are looked for.
+const STRANGERS: usize = 5;
+
+/// What comparing two names counts for, in steps.
+const NAMES: usize = 20;
+
 struct Work<'a> {
     rules: &'a Rules,
-    items: Vec<Item>,
+    fits: Fits,
+    /// The second list takes back what is in the first: only later ones can.
+    back: bool,
+    items: Vec<Item<'a>>,
     numbers: Vec<String>,
-    parties: Vec<String>,
+    parties: Vec<Party>,
     /// By number.
     holders: Vec<Holders>,
     steps: u64,
+    /// What is certain, and whether it is only a part of what is asked for.
+    settled: Vec<(Way, bool)>,
     out: Outcome,
 }
 
-/// Puts two lists together.
+/// Puts two lists together: the first is what you expect, the second what came.
 ///
 /// The order the entries come in does not matter, and nothing uncertain is ever decided.
 pub fn reconcile(left: &[Entry], right: &[Entry], rules: &Rules) -> Result<Outcome, Error> {
-    check(left, right, rules)?;
-    let mut work = Work::new(left, right, rules);
-    work.certain(0);
-    if rules.difference > 0 {
-        work.certain(rules.difference);
-    }
-    work.partly();
-    work.numbers_only();
-    work.no_numbers();
+    let terms = check_rules(rules)?;
+    check_list(Side::Left, left, rules)?;
+    check_list(Side::Right, right, rules)?;
+    let all = left.iter().enumerate().map(|(n, e)| (Side::Left, n, e));
+    let all = all.chain(right.iter().enumerate().map(|(n, e)| (Side::Right, n, e)));
+    let mut currencies = Map::default();
+    let fits = Fits::new(&terms, rules.difference, &mut currencies, false);
+    let mut work = Work::new(all.collect(), currencies, fits, rules)?;
+    work.run();
     Ok(work.finish())
 }
 
-fn check(left: &[Entry], right: &[Entry], rules: &Rules) -> Result<(), Error> {
-    if rules.difference < 0 {
-        return Err(Error::BadRules("difference"));
-    }
-    if rules.least == 0 {
-        return Err(Error::BadRules("least"));
-    }
-    if rules.parts > 12 {
-        return Err(Error::BadRules("parts"));
-    }
-    if rules.among > 1000 {
-        return Err(Error::BadRules("among"));
-    }
-    if rules.ways == 0 {
-        return Err(Error::BadRules("ways"));
-    }
-    check_list(Side::Left, left, rules)?;
-    check_list(Side::Right, right, rules)
-}
-
-pub(crate) fn check_list(side: Side, list: &[Entry], rules: &Rules) -> Result<(), Error> {
-    if list.len() > rules.entries.min(u32::MAX as usize / 4) {
-        return Err(Error::TooLarge(Limit::Entries));
-    }
-    let mut all = 0_u64;
-    for (n, entry) in list.iter().enumerate() {
-        if entry.currency.len() != 3 || !entry.currency.bytes().all(|b| b.is_ascii_uppercase()) {
-            return Err(Error::BadCurrency(side, n));
+/// Finds what was taken back, in one list: a payment that was returned, a booking that was reversed, money given back. `left` in the outcome are the earlier ones, `right` those with [`Entry::back`] that take them back; amounts are compared with the sign turned.
+///
+/// It goes by the same rules as [`reconcile`], and what takes something back never comes before it. Of [`Rules::fees`] it is looked at whether they were taken on top.
+pub fn returned(list: &[Entry], rules: &Rules) -> Result<Outcome, Error> {
+    let terms = check_rules(rules)?;
+    check_list(Side::Left, list, rules)?;
+    let all = list.iter().enumerate();
+    let all = all.map(|(n, e)| (if e.back { Side::Right } else { Side::Left }, n, e));
+    let mut currencies = Map::default();
+    let fits = Fits::new(&terms, rules.difference, &mut currencies, true);
+    let mut work = Work::new(all.collect(), currencies, fits, rules)?;
+    work.back = true;
+    for item in &mut work.items {
+        if item.side == Side::Right {
+            item.money.amount = -item.money.amount;
+            if let Some(more) = &mut item.money.more {
+                more.also.iter_mut().for_each(|(_, a)| *a = -*a);
+            }
         }
-        let texts = [&entry.numbers, &entry.texts, &entry.parties];
-        if texts.into_iter().flatten().map(String::len).sum::<usize>() > rules.letters {
-            return Err(Error::TooLarge(Limit::Letters));
-        }
-        all = all.saturating_add(entry.amount.unsigned_abs());
     }
-    // Whatever is added up from here on fits.
-    if all > i64::MAX as u64 / 4 {
-        return Err(Error::TooLarge(Limit::Amount));
-    }
-    Ok(())
+    work.run();
+    Ok(work.finish())
 }
 
 fn other(side: Side) -> Side {
@@ -281,26 +193,28 @@ fn other(side: Side) -> Side {
 }
 
 impl<'a> Work<'a> {
-    fn new(left: &[Entry], right: &[Entry], rules: &'a Rules) -> Self {
+    fn new<'t>(
+        mut order: Vec<(Side, usize, &'a Entry)>,
+        mut currencies: Map<&'t str, u32>,
+        fits: Option<Fits>,
+        rules: &'a Rules,
+    ) -> Result<Self, Error>
+    where
+        'a: 't,
+    {
         // By what they say: so the order they came in is forgotten.
-        let mut order: Vec<(Side, usize, &Entry)> = Vec::with_capacity(left.len() + right.len());
-        order.extend(left.iter().enumerate().map(|(n, e)| (Side::Left, n, e)));
-        order.extend(right.iter().enumerate().map(|(n, e)| (Side::Right, n, e)));
         order.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(b.2)));
-
-        let mut currencies: Map<&str, u32> = Map::default();
-        let mut parties: Map<(u32, String), u32> = Map::default();
-        let mut names = Vec::new();
+        let mut places: Map<String, u32> = Map::default();
+        let mut parties: Vec<Party> = Vec::new();
+        let mut alike: Map<String, u32> = Map::default();
         let mut keys = Keys::new();
-        let mut items: Vec<Item> = Vec::with_capacity(order.len());
-        for (side, from, entry) in &order {
+        let mut items: Vec<Item<'a>> = Vec::with_capacity(order.len());
+        let mut place = |currency: &'a str| {
             let next = currencies.len() as u32;
-            let currency = *currencies.entry(&entry.currency).or_insert(next);
-            let mut own: Vec<u32> = entry
-                .numbers
-                .iter()
-                .filter_map(|n| keys.add(currency, n))
-                .collect();
+            *currencies.entry(currency).or_insert(next)
+        };
+        for (side, from, entry) in order {
+            let mut own: Vec<u32> = entry.numbers.iter().filter_map(|n| keys.add(n)).collect();
             own.sort_unstable();
             own.dedup();
             let mut whom = Vec::new();
@@ -309,45 +223,64 @@ impl<'a> Work<'a> {
                 if key.is_empty() {
                     continue;
                 }
-                let next = names.len() as u32;
-                let place = *parties.entry((currency, key)).or_insert(next);
+                let next = parties.len() as u32;
+                let place = *places.entry(key).or_insert(next);
                 if place == next {
-                    names.push(party.trim().to_owned());
+                    let name = Name::new(party).map(|n| n.key());
+                    let alike = name.map(|n| *alike.entry(n).or_insert(next));
+                    parties.push(Party {
+                        written: party.trim().to_owned(),
+                        alike,
+                    });
                 }
                 whom.push(place);
             }
             whom.sort_unstable();
             whom.dedup();
+            let has_more = !entry.discounts.is_empty() || !entry.also.is_empty();
+            let more = has_more.then(|| {
+                let discounts = entry.discounts.iter().map(|d| (days(d.until), d.amount));
+                let also = entry.also.iter().map(|(a, c)| (place(c), *a));
+                Box::new(More {
+                    discounts: discounts.collect(),
+                    also: also.collect(),
+                })
+            });
             items.push(Item {
-                from: *from,
-                side: *side,
-                amount: entry.amount,
-                currency,
-                day: days(entry.date),
-                own,
-                named: Vec::new(),
-                parties: whom,
+                from,
+                side,
+                entry,
+                money: Money {
+                    amount: entry.amount,
+                    currency: place(&entry.currency),
+                    day: days(entry.date),
+                    more,
+                },
+                own: own.into(),
+                named: Few::default(),
+                parties: whom.into(),
                 state: State::Open,
             });
         }
-        for (item, (_, _, entry)) in items.iter_mut().zip(&order) {
-            for text in &entry.texts {
-                keys.find(item.currency, text, rules.least, &mut item.named);
+        for item in &mut items {
+            let mut named = Vec::new();
+            for text in &item.entry.texts {
+                keys.find(text, rules.least, &mut named);
             }
-            item.named.sort_unstable();
-            item.named.dedup();
-            let own = &item.own;
-            item.named.retain(|n| own.binary_search(n).is_err());
+            named.sort_unstable();
+            named.dedup();
+            named.retain(|n| item.own.binary_search(n).is_err());
+            item.named = named.into();
         }
         let mut holders: Vec<Holders> = Vec::new();
         holders.resize_with(keys.written.len(), Holders::default);
         for (n, item) in items.iter().enumerate() {
-            for number in &item.own {
+            for number in item.own.iter() {
                 if let Some(h) = holders.get_mut(*number as usize) {
                     h.own.of_mut(item.side).push(n as u32);
                 }
             }
-            for number in &item.named {
+            for number in item.named.iter() {
                 if let Some(h) = holders.get_mut(*number as usize) {
                     h.named.of_mut(item.side).push(n as u32);
                 }
@@ -360,29 +293,61 @@ impl<'a> Work<'a> {
                 *h = Holders::default();
             }
         }
-        Self {
+        Ok(Self {
             rules,
+            fits: fits.ok_or(Error::BadRules("rates"))?,
+            back: false,
             items,
             numbers: keys.written,
-            parties: names,
+            parties,
             holders,
             steps: rules.steps,
+            settled: Vec::new(),
             out: Outcome::default(),
-        }
+        })
     }
 
-    fn item(&self, n: u32) -> &Item {
+    fn run(&mut self) {
+        self.certain(Level::Exact);
+        let is_discount = |i: &Item<'_>| {
+            i.money
+                .more
+                .as_ref()
+                .is_some_and(|m| !m.discounts.is_empty())
+        };
+        if self.fits.has_fees() || self.items.iter().any(is_discount) {
+            self.certain(Level::Usual);
+        }
+        if self.fits.is_near() {
+            self.certain(Level::Near);
+        }
+        self.partly();
+        if self.rules.partial {
+            self.partial();
+        }
+        self.numbers_only();
+        if self.rules.party {
+            self.by_party();
+        }
+        self.no_numbers();
+    }
+
+    fn item(&self, n: u32) -> &Item<'a> {
         // Every number of an item comes from the list itself.
         #[allow(clippy::indexing_slicing, reason = "see above")]
         &self.items[n as usize]
     }
 
     fn amount(&self, n: u32) -> i64 {
-        self.item(n).amount
+        self.item(n).amount()
     }
 
     fn is_open(&self, n: u32) -> bool {
         self.item(n).state == State::Open
+    }
+
+    fn count(&self) -> u32 {
+        self.items.len() as u32
     }
 
     /// Takes so many of the steps that are left. None if there are not so many.
@@ -393,6 +358,16 @@ impl<'a> Work<'a> {
         left.map(|_| ())
     }
 
+    /// Whether one can take back the other, if it is about that.
+    fn in_time(&self, a: &Item<'_>, b: &Item<'_>) -> bool {
+        !self.back
+            || if a.side == Side::Left {
+                a.day() <= b.day()
+            } else {
+                b.day() <= a.day()
+            }
+    }
+
     /// Those on the other side that share a number with it, unless they are settled: with a number of its own, or one of theirs that its texts name. None if there are more than the steps that are left.
     fn linked(&mut self, n: u32) -> Option<Vec<u32>> {
         let item = self.item(n);
@@ -400,21 +375,49 @@ impl<'a> Work<'a> {
         let mut all: Vec<u32> = Vec::new();
         let holders = |number: &u32| self.holders.get(*number as usize);
         for h in item.own.iter().filter_map(holders) {
-            all.extend(h.own.of(other));
-            all.extend(h.named.of(other));
+            all.extend(h.own.of(other).iter());
+            all.extend(h.named.of(other).iter());
         }
         for h in item.named.iter().filter_map(holders) {
-            all.extend(h.own.of(other));
+            all.extend(h.own.of(other).iter());
         }
-        all.retain(|n| self.item(*n).state != State::Settled);
+        all.retain(|n| {
+            let one = self.item(*n);
+            one.state != State::Settled
+                && (one.money.currency == item.money.currency
+                    || self.fits.comparable(&item.money, &one.money))
+                && self.in_time(item, one)
+        });
         all.sort_unstable();
         all.dedup();
         self.spend(all.len())?;
         Some(all)
     }
 
+    /// Whether one and all of these agree together.
+    fn agree(&self, one: u32, many: &[u32], level: Level) -> bool {
+        let item = self.item(one);
+        let currency = item.money.currency;
+        if item.amount() == 0 || !many.iter().all(|o| self.is_open(*o)) {
+            return false;
+        }
+        if many
+            .iter()
+            .any(|o| self.item(*o).money.currency != currency)
+        {
+            return false;
+        }
+        let whole: i64 = many.iter().map(|o| self.amount(*o)).sum();
+        if level == Level::Exact {
+            return whole == item.amount();
+        }
+        let all: Vec<&Money> = many.iter().map(|o| &self.item(*o).money).collect();
+        let fit = self.fits.sum(&item.money, &all, item.side == Side::Left);
+        level == Level::Usual && fit.is_some()
+    }
+
     /// Pairs, and one with all that have its number, that agree and go no other way. What is settled may make others certain: as long as that goes on.
-    fn certain(&mut self, difference: i64) {
+    fn certain(&mut self, level: Level) {
         loop {
             // Settled ones are out of the way.
             for h in &mut self.holders {
@@ -426,14 +429,21 @@ impl<'a> Work<'a> {
                 ] {
                     list.retain(|n| {
                         self.items
-                            .get(*n as usize)
+                            .get(n as usize)
                             .is_some_and(|i| i.state != State::Settled)
                     });
                 }
             }
             let mut ways: Vec<Way> = Vec::new();
             let mut groups = Groups::new(self.items.len());
-            for n in 0..self.items.len() as u32 {
+            // If they agree only by a rule, others with the number that do not fit speak against it.
+            let mut against: Vec<u32> = Vec::new();
+            let owed = if level == Level::Exact {
+                Map::default()
+            } else {
+                self.by_amount(Side::Left)
+            };
+            for n in 0..self.count() {
                 if !self.is_open(n) {
                     continue;
                 }
@@ -442,76 +452,80 @@ impl<'a> Work<'a> {
                     return;
                 };
                 let item = self.item(n);
-                if item.side == Side::Left {
-                    for other in &linked {
-                        let fits =
-                            (self.amount(*other) - item.amount).unsigned_abs() <= difference as u64;
-                        if fits && self.is_open(*other) {
-                            groups.join(n, *other);
-                            ways.push(Way {
-                                left: vec![n],
-                                right: vec![*other],
-                            });
-                        }
+                let mut fitting = 0;
+                for other in &linked {
+                    let one = self.item(*other);
+                    let (left, right) = if item.side == Side::Left {
+                        (item, one)
+                    } else if level == Level::Exact {
+                        break;
+                    } else {
+                        (one, item)
+                    };
+                    if one.state != State::Open
+                        || self.fits.pair(&left.money, &right.money, level).is_none()
+                    {
+                        continue;
+                    }
+                    fitting += 1;
+                    if item.side == Side::Left {
+                        groups.join(n, *other);
+                        ways.push(Way::new(Side::Left, n, vec![*other]));
                     }
                 }
                 // All together; those that somebody has to decide about are not to be counted on.
-                let whole: i64 = linked.iter().map(|o| self.amount(*o)).sum();
-                if linked.len() > 1
-                    && whole == item.amount
-                    && item.amount != 0
-                    && linked.iter().all(|o| self.is_open(*o))
-                {
+                if linked.len() > 1 && self.agree(n, &linked, level) {
                     linked.iter().for_each(|o| groups.join(n, *o));
-                    ways.push(if item.side == Side::Left {
-                        Way {
-                            left: vec![n],
-                            right: linked,
-                        }
-                    } else {
-                        Way {
-                            left: linked,
-                            right: vec![n],
-                        }
-                    });
+                    ways.push(Way::new(item.side, n, linked));
+                } else if level != Level::Exact && linked.len() > 1 && fitting < linked.len() {
+                    against.push(n);
+                }
+                let item = self.item(n);
+                if level != Level::Exact
+                    && item.side == Side::Right
+                    && !self.elsewhere(u32::MAX, item, &owed).is_empty()
+                {
+                    against.push(n);
                 }
                 if ways.len() > WAYS {
                     self.out.cut = true;
                     return;
                 }
             }
-            if !self.settle(ways, &mut groups) {
+            let mut against: Vec<u32> = against.iter().map(|n| groups.of(*n)).collect();
+            against.sort_unstable();
+            if !self.settle(ways, &mut groups, &against) {
                 return;
             }
         }
     }
 
-    /// Settles each group that goes only one way, and hands the others over. Whether anything was settled.
-    fn settle(&mut self, mut ways: Vec<Way>, groups: &mut Groups) -> bool {
+    /// Settles each group that goes only one way, and hands the others over; those with something against them are left as they are. Whether anything was settled.
+    fn settle(&mut self, mut ways: Vec<Way>, groups: &mut Groups, against: &[u32]) -> bool {
         ways.sort_unstable();
         ways.dedup();
         let mut settled = false;
-        for ways in by_group(ways, groups) {
-            if let [way] = ways.as_slice() {
-                self.mark(way, State::Settled);
-                let found = self.told(way);
-                self.out.matched.push(found);
-                settled = true;
+        for (group, ways) in by_group(ways, groups) {
+            let against = against.binary_search(&group).is_ok();
+            if ways.len() == 1 {
+                for way in ways.into_iter().filter(|_| !against) {
+                    self.settled(way, false);
+                    settled = true;
+                }
                 continue;
             }
             // As many alike on both sides, each fitting each: whichever goes with which, together they are right.
-            let mut left: Vec<u32> = ways.iter().flat_map(|w| w.left.clone()).collect();
-            let mut right: Vec<u32> = ways.iter().flat_map(|w| w.right.clone()).collect();
+            let mut left: Vec<u32> = ways.iter().flat_map(|w| w.left.iter().copied()).collect();
+            let mut right: Vec<u32> = ways.iter().flat_map(|w| w.right.iter().copied()).collect();
             for list in [&mut left, &mut right] {
                 list.sort_unstable();
                 list.dedup();
             }
             let pairs = ways.iter().all(|w| w.left.len() == 1 && w.right.len() == 1);
-            if pairs && left.len() == right.len() && ways.len() == left.len() * right.len() {
-                let all = Way { left, right };
-                self.mark(&all, State::Settled);
-                let found = self.told(&all);
-                self.out.matched.push(found);
+            let each = pairs && left.len() == right.len() && ways.len() == left.len() * right.len();
+            if each && !against {
+                let (left, right) = (left.into(), right.into());
+                self.settled(Way { left, right }, false);
                 settled = true;
             } else {
                 self.unsure(Doubt::Several, ways, false);
@@ -520,42 +534,61 @@ impl<'a> Work<'a> {
         settled
     }
 
+    fn settled(&mut self, way: Way, in_part: bool) {
+        self.mark(&way, State::Settled);
+        self.settled.push((way, in_part));
+    }
+
     /// One with some of those that have its number.
     fn partly(&mut self) {
         let mut ways: Vec<Way> = Vec::new();
         let mut groups = Groups::new(self.items.len());
         let mut cut: Vec<u32> = Vec::new();
-        for n in 0..self.items.len() as u32 {
+        for n in 0..self.count() {
             if !self.is_open(n) || self.amount(n) == 0 {
                 continue;
             }
             let Some(mut linked) = self.linked(n) else {
                 break;
             };
-            linked.retain(|o| self.is_open(*o) && self.amount(*o) != 0);
+            let currency = self.item(n).money.currency;
+            linked.retain(|o| {
+                let one = self.item(*o);
+                one.state == State::Open && one.amount() != 0 && one.money.currency == currency
+            });
             if linked.len() < 2 || linked.len() > self.rules.among {
                 continue;
             }
-            let (found, whole) = self.add_up(self.amount(n), linked);
-            for parts in found {
-                parts.iter().for_each(|o| groups.join(n, *o));
-                if !whole {
-                    cut.push(n);
-                }
-                ways.push(if self.item(n).side == Side::Left {
-                    Way {
-                        left: vec![n],
-                        right: parts,
-                    }
-                } else {
-                    Way {
-                        left: parts,
-                        right: vec![n],
-                    }
-                });
-            }
+            self.some_of(n, linked, &mut ways, &mut groups, &mut cut);
         }
         self.hand_over(Doubt::Part, ways, &mut groups, &cut);
+    }
+
+    /// One with those of these that make its amount, in all ways.
+    fn some_of(
+        &mut self,
+        n: u32,
+        mut from: Vec<u32>,
+        ways: &mut Vec<Way>,
+        groups: &mut Groups,
+        cut: &mut Vec<u32>,
+    ) {
+        from.sort_by_key(|n| Reverse(self.amount(*n)));
+        let amounts = from.iter().map(|n| self.amount(*n)).collect();
+        let mut search = Search::new(amounts, self.rules.ways + 1, self.steps);
+        let whole = search.from(0, self.amount(n), self.rules.parts);
+        self.steps = search.steps;
+        self.out.cut |= search.steps == 0;
+        if !whole && !search.found.is_empty() {
+            cut.push(n);
+        }
+        for places in &search.found {
+            let parts = places.iter().filter_map(|p| from.get(*p));
+            let mut parts: Vec<u32> = parts.copied().collect();
+            parts.sort_unstable();
+            parts.iter().for_each(|o| groups.join(n, *o));
+            ways.push(Way::new(self.item(n).side, n, parts));
+        }
     }
 
     fn hand_over(&mut self, doubt: Doubt, mut ways: Vec<Way>, groups: &mut Groups, cut: &[u32]) {
@@ -563,157 +596,319 @@ impl<'a> Work<'a> {
         ways.dedup();
         let mut cut: Vec<u32> = cut.iter().map(|n| groups.of(*n)).collect();
         cut.sort_unstable();
-        for ways in by_group(ways, groups) {
-            let group = ways
-                .first()
-                .and_then(|w| w.left.first())
-                .map(|n| groups.of(*n));
-            let more = group.is_some_and(|g| cut.binary_search(&g).is_ok());
-            self.unsure(doubt, ways, more);
+        for (group, ways) in by_group(ways, groups) {
+            self.unsure(doubt, ways, cut.binary_search(&group).is_ok());
         }
     }
 
-    /// Which of these make this amount together, at least two and at most `parts`; and whether all ways were tried.
-    fn add_up(&mut self, amount: i64, mut from: Vec<u32>) -> (Vec<Vec<u32>>, bool) {
-        from.sort_by_key(|n| Reverse(self.amount(*n)));
-        let amounts: Vec<i64> = from.iter().map(|n| self.amount(*n)).collect();
-        // The largest first: how much the next few make at most, and the last few at least.
-        let mut totals = vec![0];
-        for amount in &amounts {
-            totals.push(totals.last().copied().unwrap_or(0) + amount);
-        }
-        let mut search = Search {
-            above: amounts.iter().filter(|a| **a > 0).count(),
-            amounts,
-            totals,
-            chosen: Vec::new(),
-            found: Vec::new(),
-            most: self.rules.ways + 1,
-            steps: self.steps,
-        };
-        let whole = search.from(0, amount, self.rules.parts);
-        self.steps = search.steps;
-        self.out.cut |= search.steps == 0;
-        let list = |places: &Vec<usize>| {
-            let mut all: Vec<u32> = places
+    /// What is paid in part, where that is certain by the rules: one of the first list, and everything that has to do with it says so and is less.
+    fn partial(&mut self) {
+        let owed = self.by_amount(Side::Left);
+        for n in 0..self.count() {
+            let item = self.item(n);
+            if item.state != State::Open || item.side != Side::Left || item.amount() == 0 {
+                continue;
+            }
+            let Some(linked) = self.linked(n) else {
+                return;
+            };
+            let item = self.item(n);
+            let fits = |o: &u32| {
+                let one = self.item(*o);
+                // It names nothing else, not even something that is paid already.
+                let only = |list: &[u32]| {
+                    list.iter().all(|number| {
+                        item.own.binary_search(number).is_ok()
+                            || item.named.binary_search(number).is_ok()
+                    })
+                };
+                one.state == State::Open
+                    && one.money.currency == item.money.currency
+                    && one.amount().signum() == item.amount().signum()
+                    && only(&one.named)
+                    && !self.for_another(item, one)
+                    && !self.is_somebody_else(item, one)
+                    && self.elsewhere(n, one, &owed).is_empty()
+            };
+            let paid: i64 = linked.iter().map(|o| self.amount(*o)).sum();
+            if linked.is_empty()
+                || !linked.iter().all(fits)
+                || paid.unsigned_abs() >= item.amount().unsigned_abs()
+            {
+                continue;
+            }
+            // Nor does it belong to anything else by its own numbers.
+            let way = Way::new(Side::Left, n, linked);
+            let theirs = way.right.clone();
+            let mut alone = theirs
                 .iter()
-                .filter_map(|p| from.get(*p))
-                .copied()
-                .collect();
-            all.sort_unstable();
-            all
-        };
-        (search.found.iter().map(list).collect(), whole)
+                .map(|o| self.linked(*o).is_some_and(|l| l == [n]));
+            if alone.all(|a| a) {
+                self.settled(way, true);
+            }
+        }
     }
 
     /// What shares a number and does not agree, or only all together.
     fn numbers_only(&mut self) {
-        let mut groups = Groups::new(self.items.len());
-        for h in &self.holders {
-            let open = |list: &Vec<u32>| -> Vec<u32> {
-                list.iter().copied().filter(|n| self.is_open(*n)).collect()
-            };
-            let (left, right) = (open(&h.own.left), open(&h.own.right));
-            let (named_left, named_right) = (open(&h.named.left), open(&h.named.right));
-            // Whoever it belongs to, with all on the other side.
-            let mut join = |own: &[u32], others: [&[u32]; 2]| {
-                let Some(first) = own.first() else { return };
-                let mut any = false;
-                for other in others.into_iter().flatten() {
-                    groups.join(*first, *other);
-                    any = true;
-                }
-                if any {
-                    own.iter().for_each(|o| groups.join(*first, *o));
-                }
-            };
-            join(&left, [&right, &named_right]);
-            join(&right, [&left, &named_left]);
-        }
-        let mut all: Map<u32, Way> = Map::default();
-        for n in 0..self.items.len() as u32 {
-            if self.is_open(n) {
-                let way = all.entry(groups.of(n)).or_insert_with(|| Way {
-                    left: Vec::new(),
-                    right: Vec::new(),
-                });
-                let side = if self.item(n).side == Side::Left {
-                    &mut way.left
-                } else {
-                    &mut way.right
+        // Those of one currency first; then what is in another one.
+        for abroad in [false, true] {
+            let mut groups = Groups::new(self.items.len());
+            let mut any = false;
+            for h in &self.holders {
+                let open = |list: &[u32]| -> Vec<u32> {
+                    list.iter().copied().filter(|n| self.is_open(*n)).collect()
                 };
-                side.push(n);
+                let (left, right) = (open(&h.own.left), open(&h.own.right));
+                let (named_left, named_right) = (open(&h.named.left), open(&h.named.right));
+                // Whoever it belongs to, with all on the other side.
+                let mut join = |own: &[u32], others: [&[u32]; 2]| {
+                    for (n, one) in own.iter().enumerate() {
+                        let item = self.item(*one);
+                        let is_same = |o: &&u32| {
+                            let other = self.item(**o);
+                            abroad || other.money.currency == item.money.currency
+                        };
+                        // Whatever the first of a currency has, the others of it have, too.
+                        if own.iter().take(n).any(|o| is_same(&o)) {
+                            continue;
+                        }
+                        let mut with = others.into_iter().flatten().filter(is_same).peekable();
+                        if with.peek().is_some() {
+                            any = true;
+                            with.for_each(|o| groups.join(*one, *o));
+                            own.iter()
+                                .filter(is_same)
+                                .for_each(|o| groups.join(*one, *o));
+                        }
+                    }
+                };
+                join(&left, [&right, &named_right]);
+                join(&right, [&left, &named_left]);
+            }
+            if !any {
+                continue;
+            }
+            let mut all: Map<u32, Way> = Map::default();
+            for n in 0..self.count() {
+                if self.is_open(n) {
+                    let way = all.entry(groups.of(n)).or_default();
+                    let side = if self.item(n).side == Side::Left {
+                        &mut way.left
+                    } else {
+                        &mut way.right
+                    };
+                    side.push(n);
+                }
+            }
+            let mut all: Vec<Way> = all
+                .into_values()
+                .map(|w| self.only_in_time(w))
+                .filter(|w| !w.left.is_empty() && !w.right.is_empty())
+                .collect();
+            all.sort_unstable();
+            let doubts = all.iter().map(|way| match self.explained(way, false).0 {
+                Some(0) => Doubt::Group,
+                Some(_) => Doubt::Amount,
+                None => Doubt::Currency,
+            });
+            let doubts: Vec<Doubt> = doubts.collect();
+            for way in &all {
+                self.mark(way, State::Unsure);
+            }
+            // What is left of the first list may be what was meant, if the number is wrong.
+            let owed = if doubts.contains(&Doubt::Amount) {
+                self.by_amount(Side::Left)
+            } else {
+                Map::default()
+            };
+            for (way, doubt) in all.into_iter().zip(doubts) {
+                let mut ways = vec![way.clone()];
+                if doubt == Doubt::Amount {
+                    for n in way.right.iter().copied() {
+                        for left in self.elsewhere(u32::MAX, self.item(n), &owed) {
+                            ways.push(Way::new(Side::Left, left, vec![n]));
+                        }
+                    }
+                }
+                self.unsure(doubt, ways, false);
             }
         }
-        let mut all: Vec<Way> = all
-            .into_values()
-            .filter(|w| !w.left.is_empty() && !w.right.is_empty())
-            .collect();
-        all.sort_unstable();
-        for way in all {
-            let doubt = if self.difference(&way) == 0 {
-                Doubt::Group
+    }
+
+    /// Without what takes back something before it was there, if it is about that.
+    fn only_in_time(&self, mut way: Way) -> Way {
+        if self.back {
+            let day = |n: &u32| self.item(*n).day();
+            let first = way.left.iter().map(day).min();
+            way.right.retain(|n| Some(day(&n)) >= first);
+            let last = way.right.iter().map(day).max();
+            way.left.retain(|n| Some(day(&n)) <= last);
+        }
+        way
+    }
+
+    /// Whom an entry is with: as it is written, or by a name that means the same.
+    fn whom(&self, item: &Item<'_>, alike: bool) -> impl Iterator<Item = u32> {
+        let all = item.parties.iter().filter_map(move |p| {
+            let party = self.parties.get(*p as usize)?;
+            // 0 is anybody.
+            if alike {
+                Some(party.alike? * 2 + 2)
             } else {
-                Doubt::Amount
+                Some(p * 2 + 1)
+            }
+        });
+        all.collect::<Vec<_>>().into_iter()
+    }
+
+    /// The open ones of a side, by currency, whom they are with, and amount.
+    fn by_amount(&self, side: Side) -> Map<Place, Vec<(i32, u32)>> {
+        let mut all: Map<Place, Vec<(i32, u32)>> = Map::default();
+        for n in 0..self.count() {
+            let item = self.item(n);
+            if item.state != State::Open || item.amount() == 0 || item.side != side {
+                continue;
+            }
+            let own = [(item.money.currency, item.amount())];
+            for (currency, amount) in own.into_iter().chain(item.money.also().iter().copied()) {
+                let whom = self
+                    .whom(item, false)
+                    .chain(self.whom(item, true))
+                    .chain([0]);
+                for party in whom {
+                    let list = all.entry((currency, party, amount)).or_default();
+                    // Two of its names may be alike.
+                    if list.last().is_none_or(|(_, last)| *last != n) {
+                        list.push((item.day(), n));
+                    }
+                }
+            }
+        }
+        for list in all.values_mut() {
+            list.sort_unstable();
+        }
+        all
+    }
+
+    /// Whether the one of the second list says that it is for something else.
+    fn for_another(&self, left: &Item<'_>, right: &Item<'_>) -> bool {
+        let said = || right.entry.texts.iter().chain(&right.entry.numbers);
+        let mut own = left.entry.numbers.iter();
+        own.any(|number| said().any(|text| names_another(number, text)))
+    }
+
+    /// Others of the first list that are of the same party and amount as this one of the second: perhaps the number is wrong.
+    fn elsewhere(
+        &self,
+        than: u32,
+        right: &Item<'_>,
+        owed: &Map<Place, Vec<(i32, u32)>>,
+    ) -> Vec<u32> {
+        let whom = self.whom(right, false).chain(self.whom(right, true));
+        let places = whom.filter_map(|p| owed.get(&(right.money.currency, p, right.amount())));
+        let mut all: Vec<u32> = places.flatten().map(|(_, n)| *n).collect();
+        all.retain(|n| *n != than && self.is_open(*n) && self.in_time(self.item(*n), right));
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Whether both have names, and none is like one of the other.
+    fn is_somebody_else(&self, a: &Item<'_>, b: &Item<'_>) -> bool {
+        let has_name = |item: &Item<'_>| self.whom(item, true).next().is_some();
+        has_name(a)
+            && has_name(b)
+            && !a.parties.iter().any(|p| b.parties.contains(p))
+            && Names::default().best(&self.parties, &a.parties, &b.parties) < ALIKE
+    }
+
+    /// What has no number, but the same party and amount and nothing else that could be meant, where that is certain by the rules.
+    fn by_party(&mut self) {
+        let sides = Both {
+            left: self.by_amount(Side::Left),
+            right: self.by_amount(Side::Right),
+        };
+        // Those that wait for somebody to decide could be meant, too.
+        let mut waiting: Map<(u32, u32, i64), ()> = Map::default();
+        for item in self.items.iter().filter(|i| i.state == State::Unsure) {
+            for party in self.whom(item, false).chain(self.whom(item, true)) {
+                waiting.insert((item.money.currency, party, item.amount()), ());
+            }
+        }
+        for n in 0..self.count() {
+            let item = self.item(n);
+            if item.state != State::Open || item.side != Side::Left || item.amount() == 0 {
+                continue;
+            }
+            // Whoever it could be, written alike or nearly so, whenever it was.
+            let could = |item: &Item<'_>, side| {
+                let mut all: Vec<u32> = Vec::new();
+                for party in self.whom(item, false).chain(self.whom(item, true)) {
+                    let place = (item.money.currency, party, item.amount());
+                    let found = sides.of(side).get(&place).into_iter().flatten();
+                    all.extend(found.map(|(_, n)| *n));
+                    if waiting.contains_key(&place) {
+                        // Two are never the only one.
+                        all.extend([u32::MAX, u32::MAX - 1]);
+                    }
+                }
+                all.sort_unstable();
+                all.dedup();
+                all
             };
-            self.unsure(doubt, vec![way], false);
+            let [only] = could(item, Side::Right)[..] else {
+                continue;
+            };
+            let Some(one) = self.items.get(only as usize) else {
+                continue;
+            };
+            let same = item.parties.iter().any(|p| one.parties.contains(p));
+            if same
+                && item.money.currency == one.money.currency
+                && could(one, Side::Left) == [n]
+                && one.day().abs_diff(item.day()) <= self.rules.days
+                && self.in_time(item, one)
+                && !self.for_another(item, one)
+            {
+                self.settled(Way::new(Side::Left, n, vec![only]), false);
+            }
         }
     }
 
     /// The same amount within some days, or one party whose entries add up.
     fn no_numbers(&mut self) {
-        // By amount and day, on the right; and the same again for each party.
-        type Place = (u32, u32, i64);
-        let mut days: Map<Place, Vec<(i32, u32)>> = Map::default();
-        let mut whose: Map<(u32, Side), Vec<(i32, u32)>> = Map::default();
-        for n in 0..self.items.len() as u32 {
+        let right = self.by_amount(Side::Right);
+        let mut whose: Map<(u32, u32, Side), Vec<(i32, u32)>> = Map::default();
+        for n in 0..self.count() {
             let item = self.item(n);
-            if item.state != State::Open || item.amount == 0 {
+            if item.state != State::Open || item.amount() == 0 {
                 continue;
             }
-            for party in &item.parties {
+            for party in self.whom(item, false).chain(self.whom(item, true)) {
                 whose
-                    .entry((*party, item.side))
+                    .entry((item.money.currency, party, item.side))
                     .or_default()
-                    .push((item.day, n));
-            }
-            if item.side == Side::Right {
-                let parties = item.parties.iter().map(|p| p + 1).chain([0]);
-                for party in parties {
-                    days.entry((item.currency, party, item.amount))
-                        .or_default()
-                        .push((item.day, n));
-                }
+                    .push((item.day(), n));
             }
         }
-        for list in days.values_mut().chain(whose.values_mut()) {
+        for list in whose.values_mut() {
             list.sort_unstable();
         }
         let mut ways: Vec<Way> = Vec::new();
         let mut groups = Groups::new(self.items.len());
         let mut cut: Vec<u32> = Vec::new();
         let mut has_pair = vec![false; self.items.len()];
+        let mut names = Names::default();
         let reach = i32::try_from(self.rules.days)
             .unwrap_or(i32::MAX / 4)
             .min(i32::MAX / 4);
-        for n in 0..self.items.len() as u32 {
+        for n in 0..self.count() {
             let item = self.item(n);
-            if item.state != State::Open || item.side != Side::Left || item.amount == 0 {
+            if item.state != State::Open || item.side != Side::Left || item.amount() == 0 {
                 continue;
             }
-            // The same party goes first; whoever has one that fits does not go with strangers.
-            let mut near = Vec::new();
-            let mut more = false;
-            for party in item.parties.iter().map(|p| p + 1) {
-                let list = days.get(&(item.currency, party, item.amount));
-                more |= nearest(list, item.day, reach, self.rules.ways, &mut near);
-            }
-            if near.is_empty() {
-                let list = days.get(&(item.currency, 0, item.amount));
-                more |= nearest(list, item.day, reach, self.rules.ways, &mut near);
-            }
-            near.sort_unstable();
-            near.dedup();
+            let (near, more) = self.near(n, &right, reach, &mut names);
             if more {
                 cut.push(n);
             }
@@ -724,78 +919,111 @@ impl<'a> Work<'a> {
                         *has = true;
                     }
                 }
-                ways.push(Way {
-                    left: vec![n],
-                    right: vec![other],
-                });
+                ways.push(Way::new(Side::Left, n, vec![other]));
             }
         }
-        for n in 0..self.items.len() as u32 {
+        for n in 0..self.count() {
             let item = self.item(n);
             let alone = !has_pair.get(n as usize).copied().unwrap_or(true);
-            if item.state != State::Open || item.amount == 0 || !alone || self.steps == 0 {
+            if item.state != State::Open || item.amount() == 0 || !alone || self.steps == 0 {
                 continue;
             }
-            let other = if item.side == Side::Left {
-                Side::Right
-            } else {
-                Side::Left
-            };
-            let mut near: Vec<u32> = Vec::new();
-            for party in &item.parties {
-                near.extend(
-                    within(whose.get(&(*party, other)), item.day, reach)
-                        .iter()
-                        .map(|(_, n)| n),
-                );
+            let mut from: Vec<u32> = Vec::new();
+            for party in self.whom(item, false).chain(self.whom(item, true)) {
+                let theirs = whose.get(&(item.money.currency, party, other(item.side)));
+                from.extend(within(theirs, item.day(), reach).iter().map(|(_, n)| n));
             }
-            if self.spend(near.len()).is_none() {
+            if self.spend(from.len()).is_none() {
                 break;
             }
-            let mut from = near;
-            from.retain(|o| !has_pair.get(*o as usize).copied().unwrap_or(true));
+            let item = self.item(n);
+            from.retain(|o| {
+                !has_pair.get(*o as usize).copied().unwrap_or(true)
+                    && self.in_time(item, self.item(*o))
+            });
             from.sort_unstable();
             from.dedup();
             if from.len() < 2 || from.len() > self.rules.among {
                 continue;
             }
-            let (found, whole) = self.add_up(self.amount(n), from);
-            for parts in found {
-                parts.iter().for_each(|o| groups.join(n, *o));
-                if !whole {
-                    cut.push(n);
-                }
-                ways.push(if self.item(n).side == Side::Left {
-                    Way {
-                        left: vec![n],
-                        right: parts,
-                    }
-                } else {
-                    Way {
-                        left: parts,
-                        right: vec![n],
-                    }
-                });
-            }
+            self.some_of(n, from, &mut ways, &mut groups, &mut cut);
         }
         self.hand_over(Doubt::NoNumber, ways, &mut groups, &cut);
     }
 
+    /// Those that could be meant by one of the first list, and whether there are more. The same party goes first, then one of nearly the same name, then a usual difference with one of these; whoever has one that fits does not go with strangers.
+    fn near(
+        &mut self,
+        n: u32,
+        right: &Map<Place, Vec<(i32, u32)>>,
+        reach: i32,
+        names: &mut Names,
+    ) -> (Vec<u32>, bool) {
+        let item = self.item(n);
+        let (currency, day, most) = (item.money.currency, item.day(), self.rules.ways);
+        let mut near = Vec::new();
+        let mut more = false;
+        let mut amounts = vec![item.amount()];
+        amounts.extend(self.fits.usual(&item.money));
+        for (usual, amounts) in [(false, amounts.get(..1)), (true, amounts.get(1..))] {
+            for alike in [false, true] {
+                for party in self.whom(item, alike) {
+                    for amount in amounts.unwrap_or_default() {
+                        let list = right.get(&(currency, party, *amount));
+                        more |= nearest(list, day, reach, most, &mut near);
+                    }
+                }
+                near.retain(|o| {
+                    let one = self.item(*o);
+                    let fits = || self.fits.pair(&item.money, &one.money, Level::Usual);
+                    self.in_time(item, one) && (!usual || fits().is_some())
+                });
+                if !near.is_empty() {
+                    near.sort_unstable();
+                    near.dedup();
+                    return (near, more);
+                }
+            }
+        }
+        // Strangers: those of them whose name is at least like it, if there are any.
+        let list = right.get(&(currency, 0, item.amount()));
+        more = nearest(list, day, reach, most.saturating_mul(STRANGERS), &mut near);
+        near.retain(|o| self.in_time(item, self.item(*o)));
+        if near.len() > 1 && self.spend(near.len() * NAMES).is_some() {
+            let item = self.item(n);
+            let like = |o: &u32| {
+                let one = self.item(*o);
+                names.best(&self.parties, &item.parties, &one.parties) >= ALIKE
+            };
+            let alike: Vec<u32> = near.iter().copied().filter(like).collect();
+            if !alike.is_empty() {
+                near = alike;
+                more = false;
+            }
+        }
+        more |= near.len() > most;
+        near.truncate(most);
+        near.sort_unstable();
+        (near, more)
+    }
+
     fn mark(&mut self, way: &Way, state: State) {
-        for n in way.left.iter().chain(&way.right) {
-            if let Some(item) = self.items.get_mut(*n as usize) {
+        for n in way.all() {
+            if let Some(item) = self.items.get_mut(n as usize) {
                 item.state = state;
             }
         }
     }
 
-    fn difference(&self, way: &Way) -> i64 {
-        let total = |list: &[u32]| list.iter().map(|n| self.amount(*n)).sum::<i64>();
-        total(&way.right) - total(&way.left)
+    fn explained(&self, way: &Way, sure: bool) -> (Option<i64>, Vec<(Kind, i64)>) {
+        let money =
+            |list: &[u32]| -> Vec<&Money> { list.iter().map(|n| &self.item(*n).money).collect() };
+        self.fits
+            .explain(&money(&way.left), &money(&way.right), sure)
     }
 
     /// What two sides have in common.
-    fn common(&self, way: &Way, of: impl Fn(&Item) -> [&[u32]; 2]) -> Vec<u32> {
+    fn common(&self, way: &Way, of: impl for<'i> Fn(&'i Item<'a>) -> [&'i [u32]; 2]) -> Vec<u32> {
         let all = |list: &[u32], owned: bool| {
             let lists = list.iter().flat_map(|n| {
                 let [own, named] = of(self.item(*n));
@@ -814,32 +1042,73 @@ impl<'a> Work<'a> {
         left.into_iter().filter(both).collect()
     }
 
-    /// A way as it is told to others.
-    fn told(&self, way: &Way) -> Match {
+    /// A way as it is told to others; names that are only like each other if it is not `sure`: what a number says does not need them.
+    fn told(&self, way: &Way, sure: bool) -> Match {
         let from = |list: &[u32]| {
             let mut all: Vec<usize> = list.iter().map(|n| self.item(*n).from).collect();
             all.sort_unstable();
             all
         };
-        let said = |all: Vec<u32>, names: &[String]| -> Vec<String> {
-            let mut all: Vec<String> = all
-                .iter()
-                .filter_map(|n| names.get(*n as usize))
-                .cloned()
-                .collect();
+        let sorted = |mut all: Vec<String>| {
             all.sort_unstable();
             all
         };
-        let days = || way.left.iter().chain(&way.right).map(|n| self.item(*n).day);
+        let numbers = self.common(way, |i| [&i.own, &i.named]);
+        let numbers = numbers.iter().filter_map(|n| self.numbers.get(*n as usize));
+        let parties = self.common(way, |i| [&i.parties, &[]]);
+        let common = parties.iter().filter_map(|n| self.parties.get(*n as usize));
+        let days = || way.all().map(|n| self.item(n).day());
         let (first, last) = (days().min().unwrap_or(0), days().max().unwrap_or(0));
+        let (difference, why) = self.explained(way, sure);
         Match {
             left: from(&way.left),
             right: from(&way.right),
-            numbers: said(self.common(way, |i| [&i.own, &i.named]), &self.numbers),
-            parties: said(self.common(way, |i| [&i.parties, &[]]), &self.parties),
+            numbers: sorted(numbers.cloned().collect()),
+            names: if common.clone().any(|p| p.alike.is_some()) {
+                Vec::new()
+            } else {
+                self.names(way, sure)
+            },
+            parties: sorted(common.map(|p| p.written.clone()).collect()),
             days: last.abs_diff(first),
-            difference: self.difference(way),
+            difference,
+            why,
         }
+    }
+
+    /// Names on both sides that may mean the same.
+    fn names(&self, way: &Way, sure: bool) -> Vec<(String, String)> {
+        let of = |list: &[u32]| {
+            let all = list.iter().flat_map(|n| self.item(*n).parties.iter());
+            let mut all: Vec<&Party> = all
+                .filter_map(|p| self.parties.get(*p as usize))
+                .filter(|p| p.alike.is_some())
+                .collect();
+            all.sort_by(|a, b| (a.alike, &a.written).cmp(&(b.alike, &b.written)));
+            all.dedup_by_key(|p| p.alike);
+            all
+        };
+        let (left, right) = (of(&way.left), of(&way.right));
+        let written = |a: &Party, b: &Party| (a.written.clone(), b.written.clone());
+        let mut out: Vec<(String, String)> = left
+            .iter()
+            .filter_map(|a| {
+                let place = right.binary_search_by_key(&a.alike, |b| b.alike).ok()?;
+                right.get(place).map(|b| written(a, b))
+            })
+            .collect();
+        // Every name with every other is only worth it for a few.
+        if out.is_empty() && !sure && left.len() * right.len() <= 100 {
+            for a in &left {
+                for b in &right {
+                    if crate::names::alike(&a.written, &b.written) >= ALIKE {
+                        out.push(written(a, b));
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
     }
 
     fn unsure(&mut self, doubt: Doubt, ways: Vec<Way>, more: bool) {
@@ -847,31 +1116,50 @@ impl<'a> Work<'a> {
             self.mark(way, State::Unsure);
         }
         let most = self.rules.ways;
-        let mut told: Vec<(Match, Way)> = Vec::new();
+        let mut told: Vec<(Match, bool, Way)> = Vec::new();
         // The best of very many need not all be told.
-        for way in ways.iter().take(most * 20) {
-            told.push((self.told(way), way.clone()));
+        for way in ways.iter().take(most.saturating_mul(20)) {
+            let another =
+                if let ([left], [right], Doubt::NoNumber) = (&*way.left, &*way.right, doubt) {
+                    self.for_another(self.item(*left), self.item(*right))
+                } else {
+                    false
+                };
+            told.push((self.told(way, false), another, way.clone()));
         }
-        told.sort_by(|(a, x), (b, y)| {
-            let rank = |m: &Match| {
+        told.sort_by(|(a, one, x), (b, two, y)| {
+            let rank = |m: &Match, another: bool| {
                 (
                     Reverse(m.numbers.len()),
+                    another,
                     Reverse(m.parties.len()),
+                    Reverse(m.names.len()),
                     m.left.len() + m.right.len(),
                     m.days,
                 )
             };
-            rank(a).cmp(&rank(b)).then_with(|| x.cmp(y))
+            rank(a, *one).cmp(&rank(b, *two)).then_with(|| x.cmp(y))
         });
         told.truncate(most);
         self.out.unsure.push(Unsure {
             doubt,
             more: more || ways.len() > most,
-            ways: told.into_iter().map(|(m, _)| m).collect(),
+            ways: told.into_iter().map(|(m, _, _)| m).collect(),
         });
     }
 
     fn finish(mut self) -> Outcome {
+        // Only now what is told of them, with what is no longer needed out of the way.
+        self.holders = Vec::new();
+        let settled = std::mem::take(&mut self.settled);
+        self.out.matched.reserve_exact(settled.len());
+        for (way, in_part) in settled {
+            let mut found = self.told(&way, true);
+            if let (true, Some(rest)) = (in_part, found.difference) {
+                found.why = vec![(Kind::Part, rest)];
+            }
+            self.out.matched.push(found);
+        }
         for item in self.items.iter().filter(|i| i.state == State::Open) {
             let list = if item.side == Side::Left {
                 &mut self.out.left
@@ -891,14 +1179,37 @@ impl<'a> Work<'a> {
     }
 }
 
+/// Currency, whom it is with or 0 for anybody, amount.
+type Place = (u32, u32, i64);
+
+/// Names taken apart, each once.
+#[derive(Default)]
+struct Names(Map<u32, Option<Name>>);
+
+impl Names {
+    /// How alike the most alike names of two are.
+    fn best(&mut self, parties: &[Party], a: &[u32], b: &[u32]) -> u8 {
+        for p in a.iter().chain(b) {
+            self.0.entry(*p).or_insert_with(|| {
+                let party = parties.get(*p as usize).filter(|p| p.alike.is_some());
+                party.and_then(|p| Name::new(&p.written))
+            });
+        }
+        let of = |p: &u32| self.0.get(p).and_then(Option::as_ref);
+        let all = a.iter().filter_map(of);
+        let all = all.flat_map(|x| b.iter().filter_map(of).map(move |y| x.alike(y)));
+        all.max().unwrap_or(0)
+    }
+}
+
 /// Days since a day long ago.
 pub(crate) fn days(date: Date) -> i32 {
     let since = date.since(Date::ZERO).map(|s| s.get_days());
     since.unwrap_or(0)
 }
 
-/// The ways that share entries, together.
-fn by_group(ways: Vec<Way>, groups: &mut Groups) -> Vec<Vec<Way>> {
+/// The ways that share entries, together, each with what stands for its group.
+fn by_group(ways: Vec<Way>, groups: &mut Groups) -> Vec<(u32, Vec<Way>)> {
     let mut all: Vec<(u32, Way)> = ways
         .into_iter()
         .map(|w| (w.left.first().map_or(0, |n| groups.of(*n)), w))
@@ -911,7 +1222,7 @@ fn by_group(ways: Vec<Way>, groups: &mut Groups) -> Vec<Vec<Way>> {
             _ => out.push((group, vec![way])),
         }
     }
-    out.into_iter().map(|(_, ways)| ways).collect()
+    out
 }
 
 /// Those that are so many days away at most, of a list in the order of days.
@@ -947,81 +1258,4 @@ fn nearest(
         out.push(*n);
     }
     there.len() > most
-}
-
-/// Looks for amounts that make a total.
-struct Search {
-    /// The largest first.
-    amounts: Vec<i64>,
-    /// How many of them are above nought.
-    above: usize,
-    /// Of the first so many.
-    totals: Vec<i64>,
-    chosen: Vec<usize>,
-    found: Vec<Vec<usize>>,
-    most: usize,
-    steps: u64,
-}
-
-impl Search {
-    fn total(&self, from: usize, to: usize) -> i64 {
-        let at = |n: usize| self.totals.get(n).copied().unwrap_or(0);
-        at(to) - at(from)
-    }
-
-    /// Goes through all from this place on. False if it was cut short.
-    fn from(&mut self, place: usize, rest: i64, parts: usize) -> bool {
-        if rest == 0 && self.chosen.len() > 1 && !self.idle() {
-            self.found.push(self.chosen.clone());
-            if self.found.len() >= self.most {
-                return false;
-            }
-        }
-        if parts == 0 {
-            return true;
-        }
-        let count = self.amounts.len();
-        for n in place..count {
-            let Some(left) = self.steps.checked_sub(1) else {
-                return false;
-            };
-            self.steps = left;
-            // What so many of these make at most, and at least.
-            let high = self.total(n, (n + parts).min(self.above.max(n)));
-            let low = self.total((count - parts.min(count)).max(self.above).max(n), count);
-            if rest > high {
-                return true;
-            }
-            if rest < low {
-                continue;
-            }
-            let Some(amount) = self.amounts.get(n).copied() else {
-                return true;
-            };
-            self.chosen.push(n);
-            let whole = self.from(n + 1, rest - amount, parts - 1);
-            self.chosen.pop();
-            if !whole {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Whether some of the chosen ones make nought: they could as well be left out.
-    fn idle(&self) -> bool {
-        let chosen: Vec<i64> = self
-            .chosen
-            .iter()
-            .filter_map(|n| self.amounts.get(*n))
-            .copied()
-            .collect();
-        if chosen.iter().all(|a| *a > 0) {
-            return false;
-        }
-        (1_u32..(1 << chosen.len()) - 1).any(|set| {
-            let picked = chosen.iter().enumerate().filter(|(n, _)| set >> n & 1 == 1);
-            picked.map(|(_, a)| a).sum::<i64>() == 0
-        })
-    }
 }

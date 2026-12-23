@@ -1,9 +1,10 @@
 //! Entries that are in a list twice.
 
+use crate::entry::{Entry, Rules, check_list};
 use crate::error::{Error, Side};
 use crate::groups::Groups;
 use crate::keys::{Map, key};
-use crate::matching::{Entry, Rules, check_list, days};
+use crate::matching::days;
 
 /// Entries of one list that may be the same one.
 #[derive(Clone, Debug, PartialEq, Eq)]

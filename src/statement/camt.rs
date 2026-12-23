@@ -73,6 +73,8 @@ pub(super) fn read(file: &str, most: usize) -> Result<Vec<Statement>, Error> {
     let mut open: Vec<Node> = Vec::new();
     let mut now: Option<Statement> = None;
     let mut count = 0;
+    // What the bank counted, before the lines come.
+    let mut counted = Node::default();
     loop {
         let at = reader.buffer_position() as usize;
         let damaged = || Error::Damaged(at);
@@ -138,7 +140,11 @@ pub(super) fn read(file: &str, most: usize) -> Result<Vec<Statement>, Error> {
                                 return Err(Error::TooLarge(Limit::Entries));
                             }
                         }
-                        take(statement, node).ok_or_else(damaged)?;
+                        if node.name == "TxsSummry" {
+                            counted = node;
+                        } else {
+                            take(statement, node).ok_or_else(damaged)?;
+                        }
                     }
                 }
                 (None, Some(statement)) => {
@@ -148,6 +154,11 @@ pub(super) fn read(file: &str, most: usize) -> Result<Vec<Statement>, Error> {
                     {
                         statement.currency.clone_from(&line.currency);
                     }
+                    // Banks count in more ways than one: only where there are no balances.
+                    if statement.opening.zip(statement.closing).is_none() {
+                        statement.sums = is_counted(&counted, statement);
+                    }
+                    counted = Node::default();
                     out.extend(now.take());
                 }
                 _ => path = path.saturating_sub(1),
@@ -163,6 +174,48 @@ pub(super) fn read(file: &str, most: usize) -> Result<Vec<Statement>, Error> {
         return Err(Error::UnknownFormat);
     }
     Ok(out)
+}
+
+/// Whether there are as many lines as the bank says, and as much money each way. None if it says nothing.
+fn is_counted(said: &Node, statement: &Statement) -> Option<bool> {
+    let mut all = None;
+    let mut counts = Vec::new();
+    for (name, comes) in [
+        ("TtlCdtNtries", true),
+        ("TtlDbtNtries", false),
+        ("TtlNtries", true),
+    ] {
+        let Some(said) = said.at(name) else {
+            continue;
+        };
+        let both = name == "TtlNtries";
+        let count = |booked_only: bool| {
+            let lines = statement
+                .lines
+                .iter()
+                .filter(|l| both || (l.amount > 0) == comes);
+            let lines = lines.filter(|l| !booked_only || !l.pending);
+            let sum: i128 = lines.clone().map(|l| i128::from(l.amount).abs()).sum();
+            (lines.count(), sum)
+        };
+        let is = |(count, sum): (usize, i128)| {
+            let number = said.said("NbOfNtries");
+            let money = said.said("Sum");
+            (number.is_empty() || number.parse() == Ok(count))
+                && (money.is_empty()
+                    || units(money, &statement.currency).map(i128::from) == Some(sum))
+        };
+        // With or without what is expected.
+        let is_right = is(count(false)) || is(count(true));
+        all = Some(all.unwrap_or(true) && is_right);
+        counts.push(comes);
+        if both {
+            counts.push(!comes);
+        }
+    }
+    // Counted on one side only: of the other one nothing is known.
+    let is_known = |l: &Line| l.pending || counts.contains(&(l.amount > 0));
+    all.filter(|is| !is || statement.lines.iter().all(is_known))
 }
 
 fn node(tag: &BytesStart<'_>) -> Option<Node> {
@@ -202,15 +255,27 @@ fn take(statement: &mut Statement, node: Node) -> Option<()> {
             if statement.currency.is_empty() {
                 currency.clone_into(&mut statement.currency);
             }
+            let day = node.day("Dt").flatten();
             match node.said("Tp/CdOrPrtry/Cd") {
+                "OPBD" => {
+                    statement.opening = Some(amount);
+                    statement.from = statement.from.or(day);
+                }
                 // What the day before ended with, if it is not said what this one began with.
-                "OPBD" => statement.opening = Some(amount),
                 "PRCD" if statement.opening.is_none() => statement.opening = Some(amount),
-                "CLBD" => statement.closing = Some(amount),
+                "CLBD" => {
+                    statement.closing = Some(amount);
+                    statement.to = statement.to.or(day);
+                }
                 _ => {}
             }
         }
         "Ntry" => statement.lines.push(entry(&node)?),
+        "FrToDt" => {
+            let day = |path| node.said(path).get(..10)?.parse().ok();
+            (statement.from, statement.to) = (day("FrDtTm"), day("ToDtTm"));
+        }
+        "AddtlStmtInf" | "AddtlRptInf" | "AddtlNtfctnInf" => statement.note(&node.text),
         _ => {}
     }
     Some(())
@@ -255,6 +320,8 @@ fn entry(node: &Node) -> Option<Line> {
                 texts: Vec::new(),
                 name: String::new(),
                 party: String::new(),
+                reason: String::new(),
+                original: None,
                 sort: sort(one),
                 ..line
             };
@@ -331,6 +398,19 @@ fn detail(line: &mut Line, node: &Node, out: bool) {
         }
     }
     line.text(node.said("AddtlTxInf"));
+    if let Some(back) = node.at("RtrInf") {
+        line.reversal = true;
+        back.first(&["Rsn/Cd", "Rsn/Prtry"])
+            .clone_into(&mut line.reason);
+        back.all("AddtlInf").for_each(|n| line.text(&n.text));
+    }
+    for path in ["InstdAmt", "TxAmt", "CntrValAmt"] {
+        if let Some((amount, currency)) = node.money(&format!("AmtDtls/{path}/Amt"))
+            && line.original.is_none()
+        {
+            line.original(amount, currency);
+        }
+    }
     // Who pays if it comes in, who is paid if it goes out; the other way round if it is taken back.
     let who = if out == line.reversal { "Dbtr" } else { "Cdtr" };
     let name = |who: &str| {

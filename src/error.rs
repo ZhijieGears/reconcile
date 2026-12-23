@@ -18,6 +18,8 @@ pub enum Limit {
     Letters,
     /// Money: all amounts of a list together do not fit into the numbers it is reckoned with.
     Amount,
+    /// Rules that name no party, tried with every entry: more than [`Rules::steps`](crate::Rules::steps).
+    Steps,
 }
 
 impl Limit {
@@ -27,6 +29,7 @@ impl Limit {
             Self::Entries => "entries",
             Self::Letters => "letters",
             Self::Amount => "amount",
+            Self::Steps => "steps",
         }
     }
 }
@@ -38,10 +41,18 @@ pub enum Error {
     TooLarge(Limit),
     /// A currency that is not three capital letters: in which list, at which place from 0.
     BadCurrency(Side, usize),
+    /// A discount that is nought or less, not smaller than the amount, or in the second list: in which list, at which place from 0.
+    BadDiscount(Side, usize),
+    /// A line of a table that has another number of cells than fields are described, or says what cannot be: in which of the lists given, by its name, at which place from 0.
+    BadLine(&'static str, usize),
     /// A field of the rules that cannot be so, by its name.
     BadRules(&'static str),
-    /// Neither camt nor MT940.
+    /// None of the files that can be read.
     UnknownFormat,
+    /// The file can be read in more ways than one: what it is that it does not say, `days`.
+    Unclear(&'static str),
+    /// A column of a table has another head than was described: which one, from 0.
+    OtherHeads(usize),
     /// It breaks off, or says something that cannot be: at which byte.
     Damaged(usize),
 }
@@ -52,8 +63,12 @@ impl Error {
         match self {
             Self::TooLarge(_) => "too_large",
             Self::BadCurrency(..) => "bad_currency",
+            Self::BadDiscount(..) => "bad_discount",
+            Self::BadLine(..) => "bad_line",
             Self::BadRules(_) => "bad_rules",
             Self::UnknownFormat => "unknown_format",
+            Self::Unclear(_) => "unclear",
+            Self::OtherHeads(_) => "other_heads",
             Self::Damaged(_) => "damaged",
         }
     }
@@ -64,12 +79,13 @@ impl fmt::Display for Error {
         f.write_str(self.code())?;
         match self {
             Self::TooLarge(limit) => write!(f, ": {}", limit.code()),
-            Self::BadCurrency(side, n) => {
+            Self::BadCurrency(side, n) | Self::BadDiscount(side, n) => {
                 let side = if *side == Side::Left { "left" } else { "right" };
                 write!(f, ": {side} {n}")
             }
-            Self::BadRules(field) => write!(f, ": {field}"),
-            Self::Damaged(at) => write!(f, ": {at}"),
+            Self::BadLine(list, n) => write!(f, ": {list} {n}"),
+            Self::BadRules(field) | Self::Unclear(field) => write!(f, ": {field}"),
+            Self::Damaged(at) | Self::OtherHeads(at) => write!(f, ": {at}"),
             Self::UnknownFormat => Ok(()),
         }
     }

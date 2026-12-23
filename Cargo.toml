@@ -1,20 +1,24 @@
 [package]
 name = "reconcile"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
-description = "Two lists of payments, orders or invoices put together, and bank statements read"
+description = "Lists of payments, orders and invoices put together and compared, and bank statements read"
 repository = "https://github.com/ZhijieGears/reconcile"
 publish = false
 
 [features]
-# Reads bank statements: camt.052, camt.053, camt.054, MT940 and MT942.
+# Reads what banks give out: camt, MT940, MT942, OFX, QIF, BAI2, CODA, CFONB 120, Norma 43 and CSV.
 statements = ["dep:quick-xml"]
 
 [dependencies]
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 quick-xml = { version = "0.43", optional = true }
+
+[[example]]
+name = "speed"
+required-features = ["statements"]
 
 [[test]]
 name = "all"

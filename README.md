@@ -1,24 +1,30 @@
 # reconcile
 
-Two lists put together, for programs written in Rust: a bank statement with open invoices, what a marketplace paid with the orders, one system with another.
+Lists put together, for programs written in Rust: a bank statement with open invoices, what a marketplace paid with the orders, one system with another.
 
-- **`reconcile`** says which entries of two lists belong together and why, what is unsure and in which ways it could be, and what is left over.
-- **`duplicates`** finds what is in one list twice.
-- **`statements`** (feature `statements`) reads the files of banks: camt.052, camt.053, camt.054, MT940, MT942.
+| | |
+| --- | --- |
+| [`reconcile`](#put-two-lists-together) | Which entries of two lists belong together and why, what is unsure and in which ways it could be, what is left over. Knows discounts, fees, parts, other currencies |
+| [`returned`](#what-was-taken-back) | Which payments came back, or were taken back |
+| [`duplicates`](#what-is-there-twice) | What is in one list twice |
+| [`statements`, `qif`, `table`, `columns`](#read-what-a-bank-gives-out) | Read the files of banks: camt, MT940, MT942, OFX, QFX, QIF, BAI2, CODA, CFONB 120, Norma 43, and CSV of any bank (feature `statements`) |
+| [`changes`](#what-became-of-a-list) | Two versions of a list: what came, went, is another now |
+| [`three_way`](#ordered-come-billed) | Order, delivery and invoice: may it be paid? |
+| [`learnt`, `assigned`](#rules-from-what-was-decided) | Rules proposed from what people decided, and used |
 
-It never decides what is not certain: that is shown to people with all the ways it can be. The same entries give the same result, whatever their order.
+What is not certain is never decided: it is shown with all the ways it can be. The same entries give the same result, whatever their order.
 
 Everything is a plain function: no file is opened, no network, clock or random source is used, nothing is kept between calls. There is no `unsafe` code in this crate.
 
-What it does **not** do: change currencies; decide which of two that are there twice is the right one (take one out of the list, or both stay unsure); say that `Miller` and `Müller` are the same; learn from what people decided; book anything; fetch statements from a bank; read PDF or CSV statements.
+What it does **not** do: know a rate of exchange or a fee by itself; decide which of two that are there twice is the right one (take one out of the list, or both stay unsure); take a name as a proof; remember what people decided (that is kept by you); book anything; fetch statements from a bank; read PDF.
 
 ```toml
 [dependencies]
-reconcile = { git = "https://github.com/ZhijieGears/reconcile", tag = "v0.1.0", features = ["statements"] }
+reconcile = { git = "https://github.com/ZhijieGears/reconcile", tag = "v0.2.0", features = ["statements"] }
 jiff = "1.1" # for the days
 ```
 
-Amounts are whole numbers in the smallest unit of their currency: 1250 are 12.50 EUR. Places in lists are counted from 0. All types are `Clone` and `Debug`, the enums `Copy` but for `Error`; `Error` is a `std::error::Error`.
+Amounts are whole numbers in the smallest unit of their currency: 1250 are 12.50 EUR. Places in lists are counted from 0. All types are `Clone` and `Debug`, `Entry` and `Rules` have a `Default`; `Error` is a `std::error::Error`.
 
 ## Put two lists together
 
@@ -33,6 +39,7 @@ let entry = |amount, day, numbers: &[&str], text: &str, party: &str| Entry {
     numbers: numbers.iter().map(|n| n.to_string()).collect(), // of this one business only
     texts: vec![text.into()],                              // what somebody wrote: numbers are looked for in it
     parties: vec![party.into()],                           // customer number, IBAN, name
+    ..Entry::default()
 };
 let invoices = [
     entry(119_00, 1, &["RE-2026-0815"], "", "Muster GmbH"),
@@ -46,7 +53,7 @@ let payments = [
     entry(100_00, 9, &[], "RE-2026-0816 RE-2026-0817", ""),
     entry(45_00, 4, &[], "thanks", "Kunde KG"),
 ];
-let out = reconcile(&invoices, &payments, &Rules::default())?;
+let out = reconcile(&invoices, &payments, &Rules::default())?; // first what you expect, then what came
 
 // Certain: number and amount agree, and there is no other way.
 let first = &out.matched[0];
@@ -67,62 +74,133 @@ What to put where decides how good the result is:
 | Field of `Entry` | |
 | --- | --- |
 | `amount: i64` | Say it from the same side in both lists: an open invoice to a customer and his payment are both above nought, a credit note and what is paid back both below. Bills to be paid are below, as they are on the bank statement |
-| `currency: String` | Three capital letters. Entries of different ones never go together |
-| `date: jiff::civil::Date` | Only counts where there is no number |
+| `currency: String` | Three capital letters |
+| `date: jiff::civil::Date` | Counts where there is no number, and for discounts |
 | `numbers: Vec<String>` | Numbers that name **this one** business in both lists: invoice, order, delivery, reference of a payment, number of a payout. A customer or contract number comes back every month and would put the wrong ones together: it is a party |
 | `texts: Vec<String>` | Free text. The numbers of the other list are looked for in it |
-| `parties: Vec<String>` | Who it is with, as written alike in both lists: customer number, account number, name. They never make anything certain |
+| `parties: Vec<String>` | Who it is with: customer number, account number, name. By themselves they make nothing certain, unless you say so (`Rules::party`) |
+| `discounts: Vec<Discount>` | `Discount { until: Date, amount: i64 }`: so much less, above nought, is enough up to that day. First list only |
+| `also: Vec<(i64, String)>` | The same amount in other currencies, if somebody said it to the last unit: what a card was charged abroad |
+| `back: bool` | It takes back an earlier one: only for `returned` |
 
 `Outcome { matched, unsure, left, right, cut }`. Every entry is in one of the first four, and in one only.
 
 | | |
 | --- | --- |
-| `matched: Vec<Match>` | Can be booked |
+| `matched: Vec<Match>` | Can be booked. If you gave rules for differences, look at `why` for what to book besides |
 | `unsure: Vec<Unsure>` | `Unsure { doubt: Doubt, ways: Vec<Match>, more: bool }`: the likeliest way first; `more`: there are others that are not listed |
 | `left`, `right: Vec<usize>` | Go with nothing |
 | `cut: bool` | `Rules::steps` were used up: `matched` is right all the same, the rest was not looked at to the end |
 
-`Match { left: Vec<usize>, right: Vec<usize>, numbers: Vec<String>, parties: Vec<String>, days: u32, difference: i64 }`: what they have in common, the days from the first to the last of them, and the total of the second list less that of the first.
+| Field of `Match` | |
+| --- | --- |
+| `left`, `right: Vec<usize>` | The entries |
+| `numbers`, `parties: Vec<String>` | What they have in common |
+| `names: Vec<(String, String)>` | Names written differently that may mean the same, `Miller GmbH & Co` and `MILLER GMBH`: a hint, never a proof |
+| `days: u32` | From the first to the last of them |
+| `difference: Option<i64>` | The total of the second list less that of the first, in the currency of the first; `None` if nobody said what the other currency is worth |
+| `why: Vec<(Kind, i64)>` | Of what the difference is made. Empty if there is none, or nobody knows |
 
 | `Doubt`, with `code()` | What is known | What to ask |
 | --- | --- | --- |
 | `Several` | Number and amount agree, in more ways than one: paid twice, or two invoices of the same amount in one text | Which of the ways |
 | `Part` | Some of the entries with the number add up, others with it are left over | Is it these? |
 | `Group` | Several on both sides, only all together they agree | Book them together? |
-| `Amount` | The numbers agree, the amounts do not. There is one way, with all of them; `difference` says how much is missing (below nought) or too much | A discount, a fee, a part, a mistake? |
+| `Amount` | The numbers agree, the amounts do not. Mostly there is one way, with all of them; a second one if the same party has another entry of just that amount: then the number may be the wrong one | A part, a mistake? `why` may know |
+| `Currency` | The numbers agree, the currencies do not, and no rate was given | Is it this one? |
 | `NoNumber` | No number in common: only amount and day agree, or the entries of one party add up, within `days`, too | Is it this one? |
 
-## How it decides
+## What may differ
 
-| Question | Rule |
-| --- | --- |
-| In what order | 1. A number and the same amount: one with one, or one with **all** that have its number together. 2. The same with `difference`. 3. One with some of those that have its number: `Part`. 4. Whatever still shares a number: `Group` or `Amount`. If a text names the invoices of 100.00 and 50.00 and 100.00 were paid, that is step 1 with the first of them, and certain 5. No number in common, though each may have its own: `NoNumber`. What one step has put together is no longer there for the next |
-| When is it certain | In steps 1 and 2 only, and only if none of its entries could go with another. When something is settled, others may become certain: this is repeated until nothing changes |
-| The same number of alike ones on both sides, each fitting each | Certain, as one match of all: whichever is which, together they are right |
-| When are numbers the same | Large or small letters, wide letters of Chinese, everything but letters and digits, and noughts in front of plain digits do not count: `RE-2026/0815`, `re 2026 0815` |
-| When is a number in a text | If it stands there whole: `4711` is not in `47110`, `4711A` or `4.711,50`, but in `Rg4711/12`. Of numbers in each other the longest counts. Shorter than `least` they are not looked for; broken by a space between two digits only if it has 8 letters and digits or more: `4711 0815`. In a text only numbers of the other list are found, so two texts have nothing in common |
-| Several in short | `RE-26-1001, 1002 and 1003` and `RE-26-1001/1002` name all of them: three digits or more behind a number stand for its last ones, with nothing but signs and one word for "and" between them (English, German, Dutch, French, Spanish, Portuguese, Italian, Polish, Scandinavian, Chinese) |
-| Which numbers name nobody | Those that would make more than 100,000 pairs by themselves: most of all entries have them, as a customer number does |
-| `difference` | Between two entries only. Several have to add up to the last cent |
-| Same party | Written alike, as with numbers. Of several `NoNumber` ways, those of the same party are preferred to all others |
-| Nought | An amount of 0 goes with another of the same number, but is never part of a sum and never found without a number |
-| 50.00 and -50.00 | Are not added to a sum that is right without them |
+Without rules only equal amounts are certain, but for a discount that an entry has itself. Each rule makes one thing more certain, if a number says that the two belong together and nothing else has that number.
 
-`Rules`, all with a usual value: `Rules { difference: 200, ..Rules::default() }`.
+```rust
+use jiff::civil::date;
+use reconcile::{Discount, Entry, Fee, Kind, Rate, Rules, reconcile};
+
+let entry = |amount, currency: &str, number: &str| Entry {
+    amount, currency: currency.into(), date: date(2026, 12, 1), numbers: vec![number.into()], ..Entry::default()
+};
+let mut early = entry(1000_00, "EUR", "RE-1001");
+early.discounts = vec![Discount { until: date(2026, 12, 10), amount: 20_00 }]; // 2 % within ten days
+let sold = [early, entry(100_00, "EUR", "RE-1002"), entry(108_25, "USD", "RE-1003"), entry(500_00, "EUR", "RE-1004")];
+let came = [entry(980_00, "EUR", "RE-1001"), entry(98_35, "EUR", "RE-1002"), entry(100_00, "EUR", "RE-1003"), entry(200_00, "EUR", "RE-1004")];
+
+let rules = Rules {
+    fees: vec![Fee { currency: "EUR".into(), fixed: 25, percent: "1.4".into() }], // 0.25 and 1.4 %
+    rates: vec![Rate { from: "EUR".into(), to: "USD".into(), rate: "1.0825".into(), percent: "1".into() }],
+    partial: true,
+    ..Rules::default()
+};
+let out = reconcile(&sold, &came, &rules)?;
+let why: Vec<_> = out.matched.iter().map(|m| m.why.clone()).collect();
+assert_eq!(why, [vec![(Kind::Discount, -20_00)], vec![(Kind::Fee, -1_65)], vec![], vec![(Kind::Part, -300_00)]]);
+# Ok::<(), reconcile::Error>(())
+```
+
+`Rules`, all with a usual value: `Rules { difference: 2, ..Rules::default() }`.
 
 | Field | Usual | |
 | --- | --- | --- |
-| `difference: i64` | 0 | In the smallest unit, whatever the currency: 200 are 2.00 EUR and 200 JPY. So much two amounts may differ if a number says they belong together. For discounts and fees take the most they are, and look at `Match::difference` |
+| `difference: i64` | 0 | So much two amounts may differ, in the smallest unit whatever the currency: for cents rounded another way. Between two entries only; several have to add up to the last cent |
+| `fees: Vec<Fee>` | none | What may have been kept back from the amounts of the first list, each by itself or once from their sum: any of these. Always less comes in, and more goes out |
+| `rates: Vec<Rate>` | none | One `from` is `rate` of `to`, used both ways; `percent`: so far off it may be. With more than one rate for a pair, any of them |
+| `partial: bool` | `false` | Less than is asked for is certain, too: `Kind::Part` is what stays open. Not if the name is clearly another one, or the text names other numbers, or the same party has an entry of just that amount |
+| `party: bool` | `false` | The same party with the same amount within `days` is certain without a number, if neither has another such. **Only if every payment has its invoice in the list:** where it has not, what is paid every month goes with the wrong one |
 | `days: u32` | 5 | Days between two entries that have no number in common, at most |
 | `least: usize` | 4 | Letters and digits of a number so that it is looked for in texts |
-| `parts: usize` | 5 | How many entries at most make up one in steps 3 and 5; 12 at most |
+| `parts: usize` | 5 | How many entries at most make up one in steps 4 and 6 below; 12 at most |
 | `among: usize` | 40 | Out of how many; if there are more, no sums are tried; 1000 at most |
 | `ways: usize` | 10 | Ways listed for one doubt, at most |
 | `steps: u64` | 50,000,000 | What is tried and compared in all, about a second |
 | `entries: usize` | 200,000 | Entries in each list |
 | `letters: usize` | 10,000 | Bytes of all numbers, texts and parties of one entry |
 
-## Find what is there twice
+`Kind`, with `code()`: `Discount`, `Fee`, `Small` (within `difference`), `Rate` (another rate, within its `percent`), `Part`; and what is only said to help, and never certain: `Late` (a discount, but too late), `Swapped` (191 for 119), `Sign` (one in, one out).
+
+How often is that wrong? On four made lists of 5,750 invoices with 4,750 payments, with typing mistakes, wrong numbers, parts, discounts, fees and strangers in them, of about 4,260 payments that belong to an invoice:
+
+| Rules | Certain | Of these wrong |
+| --- | --- | --- |
+| None, no discounts said | 1,390 to 1,460 | 0 |
+| Discounts said | 2,070 to 2,110 | 0 |
+| Fees and rates, too | 2,780 to 2,850 | 0 |
+| `partial`, too | 3,150 to 3,240 | 1 in all four lists |
+| `party`, too | 360 more | about 115 of these |
+
+Most of the others are among the ways of `unsure`; in neither were about 60.
+
+## How it decides
+
+| Question | Rule |
+| --- | --- |
+| In what order | 1. A number and the same amount: one with one, or one with **all** that have its number together. 2. The same less a discount or a fee. 3. The same within `difference`, or by a rate. 4. One with some of those that have its number: `Part`. 5. `partial`; then whatever still shares a number: `Group`, `Amount` or `Currency`. If a text names the invoices of 100.00 and 50.00 and 100.00 were paid, that is step 1 with the first of them, and certain. 6. `party`; then no number in common, though each may have its own: `NoNumber`. What one step has put together is no longer there for the next |
+| When is it certain | In steps 1 to 3 and by `partial` and `party` only, and only if none of its entries could go with another. When something is settled, others may become certain: this is repeated until nothing changes |
+| The same number of alike ones on both sides, each fitting each | Certain, as one match of all: whichever is which, together they are right |
+| When are numbers the same | Large or small letters, wide letters of Chinese, everything but letters and digits, and noughts in front of plain digits do not count: `RE-2026/0815`, `re 2026 0815` |
+| When is a number in a text | If it stands there whole: `4711` is not in `47110`, `4711A` or `4.711,50`, but in `Rg4711/12`. Of numbers in each other the longest counts. Shorter than `least` they are not looked for; broken by a space between two digits only if it has 8 letters and digits or more: `4711 0815`. In a text only numbers of the other list are found, so two texts have nothing in common |
+| Several in short | `RE-26-1001, 1002 and 1003` and `RE-26-1001/1002` name all of them: three digits or more behind a number stand for its last ones, with nothing but signs and one word for "and" between them (English, German, Dutch, French, Spanish, Portuguese, Italian, Polish, Scandinavian, Chinese) |
+| Which numbers name nobody | Those that would make more than 100,000 pairs by themselves: most of all entries have them, as a customer number does |
+| Same party | Written alike, as with numbers. Of several `NoNumber` ways, those of the same party are preferred to all others |
+| Nought | An amount of 0 goes with another of the same number, but is never part of a sum and never found without a number |
+| 50.00 and -50.00 | Are not added to a sum that is right without them |
+
+## What was taken back
+
+`returned(&list, &rules)` looks in **one** list, as a bank statement: `left` in its `Outcome` are the earlier ones, `right` those with `Entry::back` that take them back, with the opposite amount (`-50.00` for `50.00`) and never before them. All else is as with `reconcile`; a fee of `Rules::fees` may have been taken on top. Take what it matched out of the list before you look for the invoices, and those are open again.
+
+```rust
+use jiff::civil::date;
+use reconcile::{Entry, Rules, returned};
+
+let debit = Entry { amount: 50_00, currency: "EUR".into(), date: date(2026, 12, 1), numbers: vec!["E2E-1001".into()], ..Entry::default() };
+let refused = Entry { amount: -50_00, date: date(2026, 12, 4), back: true, ..debit.clone() };
+let out = returned(&[debit, refused], &Rules::default())?;
+assert_eq!((&out.matched[0].left[..], &out.matched[0].right[..]), (&[0][..], &[1][..]));
+# Ok::<(), reconcile::Error>(())
+```
+
+## What is there twice
 
 ```rust
 use jiff::civil::date;
@@ -130,7 +208,7 @@ use reconcile::{Entry, Rules, duplicates};
 
 let bill = |number: &str, day| Entry {
     amount: -80_00, currency: "EUR".into(), date: date(2026, 12, day),
-    numbers: vec![number.into()], texts: vec![], parties: vec!["Tank AG".into()],
+    numbers: vec![number.into()], parties: vec!["Tank AG".into()], ..Entry::default()
 };
 let found = duplicates(&[bill("T-9", 1), bill("T-10", 2), bill("t 9", 20)], &Rules::default())?;
 assert_eq!(found.len(), 1);
@@ -140,7 +218,7 @@ assert_eq!((&found[0].entries[..], found[0].numbers[0].as_str(), found[0].days),
 
 Two may be the same if amount and currency agree and they have a number in common; or, if one of them has no number, a party in common and `Rules::days` between them at most. With different numbers they never are: a rent is paid every month. One without a number that could be either of two goes with the nearest day. It returns `Vec<Twice { entries: Vec<usize>, numbers: Vec<String>, parties: Vec<String>, days: u32 }>`: `numbers` and `parties` are those all of them have. Amounts of 0 are left out. Of `Rules` it uses `days`, `entries` and `letters`.
 
-## Read a bank statement
+## Read what a bank gives out
 
 ```rust
 use jiff::civil::date;
@@ -163,29 +241,154 @@ assert_eq!(entries[0].texts, ["RE-2026-0815"]);
 # Ok::<(), reconcile::Error>(())
 ```
 
-What a file is `statements` sees by itself. It returns `Vec<Statement>`, one for each statement in the file; the messages of one MT940 statement are put together.
+`statements` sees by itself what a file is. It returns one `Statement` for each in the file. **Look at `adds_up()` before you book.**
 
-`number` is what the bank numbers them by, if it does. `Statement { account: String, currency: String, number: String, opening: Option<i64>, closing: Option<i64>, lines: Vec<Line> }`. `adds_up() -> Option<bool>` leaves out what is pending, and is `None` if one of the balances is not there: camt.052, camt.054 and MT942 mostly have none.
+| File | Where it is used | Does the bank say enough for `adds_up()`? |
+| --- | --- | --- |
+| camt.052, camt.053, camt.054 | Everywhere, more and more | camt.053 yes; the others if they have balances or sums of the entries |
+| MT940, MT942 | Europe, Asia | MT940 yes; MT942 if it has sums of both sides |
+| OFX, QFX | United States, Canada, Brazil, France | No: `closing` only |
+| BAI2 | United States, Britain, Australia | Yes |
+| CODA | Belgium | Yes |
+| CFONB 120 | France | Yes |
+| Norma 43 (AEB43) | Spain | Yes |
+| QIF, by `qif(file, currency, days, lines)` | Programs for money at home | No |
+| CSV, by `table(file, &columns, lines)` | Everywhere | If there is a column with balances |
+
+| Field of `Statement` | |
+| --- | --- |
+| `account`, `currency`, `number: String` | `number` is what the bank numbers them by, if it does |
+| `from`, `to: Option<Date>` | The days it is about |
+| `opening`, `closing: Option<i64>` | How much there was, and is |
+| `lines: Vec<Line>` | |
+| `sums: Option<bool>` | Whether there are as many lines and as much money as the bank counted |
+| `notes: Vec<String>` | What belongs to no line |
+
+`adds_up() -> Option<bool>` is whether balances and sums are right, without what is pending; `None` if neither is said. `payments() -> Vec<&Line>` are all lines, with `parts` instead of those that have some.
 
 | Field of `Line` | |
 | --- | --- |
 | `amount: i64`, `currency: String` | Above nought: came in; below: went out |
 | `booked`, `valued: Option<Date>` | The day it was booked, and from which it counts |
 | `pending: bool` | Not booked yet; may still change or go away. Leave it out when you book |
-| `reversal: bool` | Takes back an earlier one |
-| `numbers: Vec<String>` | What stands in places of its own: reference of the payer (`EREF`), of the invoice (`RF…`), of the bank. `NOTPROVIDED` and the like are left out |
+| `reversal: bool`, `reason: String` | Takes back an earlier one, and why, as the bank calls it: `AC04` |
+| `numbers: Vec<String>` | What stands in places of its own: reference of the payer, of the invoice, of the bank. `NOTPROVIDED` and the like are left out |
 | `texts: Vec<String>` | What was written to it, the pieces of long texts put together |
 | `name`, `party: String` | Name and account of the other side; empty if not said |
 | `sort: String` | What the bank calls it: `PMNT/RCDT/ESCT`, `166`, `NTRF` |
+| `original: Option<(i64, String)>` | The amount before it was changed from another currency |
 | `parts: Vec<Line>` | The payments of a collective booking, if the file says how much each is and they add up; else empty |
 
-`Statement::payments() -> Vec<&Line>` are all lines, with `parts` instead of those that have some. `Line::entry(day)` takes the day it was booked, else that from which it counts, else `day`; `numbers` and `texts` as they are, `party` and `name` as `parties`. If you have to come back from a place in `entries` to the line, keep that list.
+`Line::entry(day)` makes an `Entry` of it: the day it was booked, else that from which it counts, else `day`; `party` and `name` as `parties`, `original` as `also`, `reversal` as `back`. If you have to come back from a place in `entries` to the line, keep the list of lines.
 
-MT940 has no fixed form for its texts. Understood are that of German banks (`?20…`, `EREF+`, `SVWZ+`), and that with codes between slashes (`/EREF/…/REMI/…`), as in the Netherlands; anything else becomes one text. **Look at `adds_up()` before you book:** XML that breaks off is always seen, MT940 almost always, but a digit missing at the very end only makes it `Some(false)`, and MT942 has no end to be missed.
+- **MT940** has no fixed form for its texts. Understood are that of German banks (`?20…`, `EREF+`, `SVWZ+`), and that with codes between slashes (`/EREF/…/REMI/…`), as in the Netherlands; anything else becomes one text.
+- **CODA** is read by version 2.3 of its description; what newer versions have put into places that were empty comes as text.
+- **OFX and QIF** also hold shares and funds: these are left out.
+- **QIF** says no currency, and may leave open whether 3/4 is in March or April: `days: Option<Days>` is `Days::YearFirst`, `DayFirst`, `MonthFirst`, or `None` to find it out; if both can be, that is the error `unclear`.
 
-Amounts and days of 32 example files are the same as the Python library `mt-940` reads, but for one line taken back, whose sign it has the wrong way round.
+### CSV of any bank
 
-`units("12.5", "EUR") -> Option<i64>` makes 1250 of a decimal, with `.` or `,` and nothing between thousands; `None` if it is none or finer than the currency. A sign in front may be there, a digit before the point must. `decimals("JPY") -> u32` is 0: the digits behind the point by ISO 4217, and 2 for what it does not know.
+Each has columns of its own. `columns` proposes which is which, from what stands in them, from their heads in fourteen languages, and from the balances. Show it to somebody once, keep it, and give it to `table` every time.
+
+```rust
+use reconcile::{Amount, Days, columns, table};
+
+let file = "Buchung;Empfänger;Verwendungszweck;Betrag;Saldo\n\
+02.12.2026;Muster GmbH;RE-2026-0815;1.119,00;1.319,00\n\
+01.12.2026;Tank AG;\"Karte; 4711\";-80,00;200,00\n\
+01.12.2026;Beispiel AG;RE-2026-0814;25,00;280,00\n";
+let found = columns(file.as_bytes(), "EUR")?;
+assert_eq!((&found.columns.amount, found.columns.days, found.columns.balance), (&Amount::One(3), Days::DayFirst, Some(4)));
+assert!(found.proven);                 // the balances agree with every amount
+assert!(found.unsure.is_empty());      // else what somebody has to look at
+
+let one = table(file.as_bytes(), &found.columns, 100_000)?;
+assert_eq!((one.lines[0].amount, one.opening, one.adds_up()), (1119_00, Some(255_00), Some(true)));
+# Ok::<(), reconcile::Error>(())
+```
+
+`Columns` has only public fields: `separator`, `skip` and `foot` (rows before the heads and behind the last line), `heads`, `days`, `point` (before the cents), then columns by their place: `booked`, `valued`, `amount`, `balance`, `currencies` (with `currency` for lines without any), `numbers`, `texts`, `name`, `party`, `sort`. `Amount` is `One(n)`, `Turned(n)` if what goes out is above nought, `Two { into, out }`, or `Marked { amount, mark, into, out }` if another column says `C` or `D`. Heads that are used have to be the same next time, else it is the error `other_heads`: a file that has changed is not read wrongly. A row without a day and an amount that only has a text is more of the text above it.
+
+`Proposal::unsure` holds what is only a guess: `days` (3/4 in March or April), `amount` (which column, or whether it came in or went out), `booked`, `currency`, `name`, `party` (several could be it), `texts` (the longest was taken), `rows` (some between the lines are none: `table` will be `damaged` there). `Proposal::rest` are the columns nobody uses.
+
+## What became of a list
+
+```rust
+use reconcile::{Field, changes};
+
+let old = [["A1", "Bolt", "1.50"], ["A2", "Nut", "0.10"], ["A3", "Pin", "2.00"]].map(Vec::from);
+let new = [["A3", "Pin", "2.01"], ["A1", "Bolt", "1.75"], ["A4", "Ring", "3"]].map(Vec::from);
+let out = changes(&old, &new, &[Field::Key, Field::Text, Field::Number("0.01".into())])?;
+assert_eq!((&out.came[..], &out.went[..]), (&[2][..], &[1][..])); // places in the new and in the old list
+let one = &out.changed[0];
+assert_eq!((one.old, one.new, one.columns[0].column, one.columns[0].by.as_deref()), (0, 1, 2, Some("0.25")));
+assert_eq!(out.close.len(), 1);                                  // the pin: within the 0.01
+# Ok::<(), reconcile::Error>(())
+```
+
+One `Field` for each column: `Key` (several make one together), `Text`, `Number(tolerance)`, `Ignored`. Blanks around a text do not count, nor how a number is written: `12.50` is `12,5`. `Changes { came, went, changed: Vec<Change>, close: Vec<Change>, same: usize, twice }`; `Change { old, new, columns: Vec<Changed { column, by: Option<String>, small: bool }> }`. **Look at `twice`:** lines whose key is there more than once, or empty, and which are not the same; which of them is which nobody can say.
+
+## Ordered, come, billed
+
+```rust
+use reconcile::{Finding, Item, Tolerance, three_way};
+
+let item = |quantity: &str, price: &str| Item { key: "4500012345/10".into(), quantity: quantity.into(), price: price.into() };
+let out = three_way(
+    &[item("10", "2.50")],                // the order
+    Some(&[item("6", ""), item("2", "")]), // all deliveries; None for services
+    &[item("10", "2.60")],                // all invoices, with this one
+    "EUR",
+    &Tolerance::default(),                // of 100, for quantities and for prices
+)?;
+let found: Vec<_> = out[0].findings.iter().map(|(f, by)| (*f, by.as_str())).collect();
+assert_eq!(found, [(Finding::MoreBilled, "2"), (Finding::PriceHigher, "0.1"), (Finding::ToCome, "2")]);
+assert_eq!(out[0].too_much, 6_00);        // 2 × 2.50 that did not come, 10 × 0.10 too dear
+assert!(Finding::MoreBilled.stops() && !Finding::ToCome.stops());
+# Ok::<(), reconcile::Error>(())
+```
+
+`Item::key` is what the three have in common for one line, best number and line of the order; quantities are in the same unit, below nought for what is credited or sent back. It returns `Vec<Position { key, ordered, came, billed: Vec<usize>, findings, too_much: i64 }>`, one for each key.
+
+| `Finding`, with `code()` | By how much | `stops()` |
+| --- | --- | --- |
+| `NotOrdered` | How many | yes |
+| `MoreBilled` than came | How many | yes |
+| `PriceHigher` than ordered | For one, the highest | yes |
+| `NoPrice` in the order or the invoice | | yes |
+| `MoreCame` than ordered | How many | yes |
+| `ToCome`, `ToBill` | How many are still open | no |
+| `PriceLower` | For one, the lowest | no |
+
+## Rules from what was decided
+
+For what has no invoice: rent, fees, fuel. Give it the entries of which somebody has said where they go.
+
+```rust
+use reconcile::{Entry, Learn, Rules, assigned, learnt};
+
+let paid = |amount: i64, text: &str, party: &str| Entry { amount, currency: "EUR".into(), texts: vec![text.into()], parties: vec![party.into()], ..Entry::default() };
+let decided = [
+    (paid(-800_00, "rent January", "Haus & Grund GmbH"), "4210".to_string()),
+    (paid(-800_00, "rent February", "HAUS GRUND"), "4210".to_string()),
+    (paid(-820_00, "rent March", "Haus und Grund"), "4210".to_string()),
+];
+let found = learnt(&decided, &Learn::default())?;           // three alike at least, and none that went elsewhere
+assert_eq!((found[0].rule.to.as_str(), found[0].rule.party.as_str(), &found[0].agree[..]), ("4210", "Haus & Grund GmbH", &[0, 1, 2][..]));
+
+// Somebody has looked at it, and you have kept it: which rules fit each entry?
+let rules = [found[0].rule.clone()];
+assert_eq!(assigned(&[paid(-820_00, "April", "Haus & Grund GmbH")], &rules, &Rules::default())?, [vec![0]]);
+# Ok::<(), reconcile::Error>(())
+```
+
+A rule, `Assign { to, party, words, without, comes, currency, from, until }`, may also be written by hand: `to` is whatever you want to read again; a party by its name, however it is written; words that all have to stand there, and `without` none of these; whether it `comes` in; `from` and `until` which amount, without its sign. If the rules that fit an entry go to different places, let somebody decide. `Learn { times: 3, percent: 100, entries: 200_000 }`: with 90 instead of 100, one of ten may have gone elsewhere; `Learnt { rule, agree, against, amounts }` says which.
+
+## Small things
+
+- `units("12.5", "EUR") -> Option<i64>` makes 1250 of a decimal, with `.` or `,` and nothing between thousands; `None` if it is none or finer than the currency. A sign in front may be there, a digit before the point must.
+- `decimals("JPY") -> u32` is 0: the digits behind the point by ISO 4217, and 2 for what it does not know.
+- `alike("Miller GmbH & Co", "MILLER GMBH") -> u8` is 100: how alike two names are, without case, accents, signs, the order of words and what a company is by law; from 85 on they are probably meant to be the same. `Meyer` and `Meier` are alike and other people. Names in Latin letters are what it was made for; others are compared letter by letter.
 
 ## Errors
 
@@ -193,25 +396,17 @@ Amounts and days of 32 example files are the same as the Python library `mt-940`
 
 | Code | Variant | When | What to do |
 | --- | --- | --- | --- |
-| `too_large` | `TooLarge(Limit)` | More `Limit::Entries` or `Limit::Letters` than the rules allow (for `statements`: more lines than you said); or `Limit::Amount`: all amounts of a list together are above 2.3 × 10¹⁸ | Take fewer days at a time |
-| `bad_currency` | `BadCurrency(Side, usize)` | Not three capital letters: `Side::Left` or `Side::Right`, and the place in the list. `duplicates` says `Left` | Fix the entry |
-| `bad_rules` | `BadRules(&'static str)` | `difference` below 0, `least` or `ways` 0, `parts` above 12, `among` above 1000: the name of the field | Fix the call |
-| `unknown_format` | `UnknownFormat` | `statements`: neither camt nor MT940 | Ask for another file |
-| `damaged` | `Damaged(usize)` | `statements`: it breaks off, or holds an amount, a day or a sign that cannot be; at which byte the line or element begins, or where what is missing should be | Fetch it again; nothing of it is returned |
+| `too_large` | `TooLarge(Limit)` | More `Limit::Entries` or `Letters` than the rules allow (for files: more lines than you said); `Amount`: all amounts of a list together are above 2.3 × 10¹⁸; `Steps`: too many rules without a party in `assigned` | Take fewer at a time |
+| `bad_currency` | `BadCurrency(Side, usize)` | Not three capital letters: `Side::Left` or `Side::Right`, and the place in the list. With one list only it is `Left` | Fix the entry |
+| `bad_discount` | `BadDiscount(Side, usize)` | Not above nought, not less than the amount, or in the second list | Fix the entry |
+| `bad_line` | `BadLine(&'static str, usize)` | `changes`: not as many cells as fields; `three_way`: no key, or a quantity or price that is no number. The name of the list, as `billed`, and the place in it | Fix the line |
+| `bad_rules` | `BadRules(&'static str)` | A field of the rules, or an argument, that cannot be: its name | Fix the call |
+| `unknown_format` | `UnknownFormat` | None of the files above; for `columns`: no table with days and amounts | Ask for another file |
+| `unclear` | `Unclear(&'static str)` | `qif`: `days` | Ask somebody, and say it |
+| `other_heads` | `OtherHeads(usize)` | `table`: this column has another head than described | Ask `columns` again |
+| `damaged` | `Damaged(usize)` | It breaks off, or holds an amount, a day or a sign that cannot be; at which byte the line or element begins, or where what is missing should be | Fetch it again; nothing of it is returned |
 
 ## Limits
-
-Measured on one core of a laptop (Intel i5-12450H), optimised build; invoices against payments, of which a tenth came in two parts and a tenth without a number:
-
-| | Time | Memory with the lists themselves |
-| --- | --- | --- |
-| 1,000 with 1,100 | 3 ms | 4 MB |
-| 10,000 with 11,000 | 35 ms | 20 MB |
-| 50,000 with 55,000 | 0.23 s | 93 MB |
-| 200,000 with 220,000 | 1.1 s | 350 MB |
-| `duplicates` in 220,000 | 0.13 s | |
-| `statements`: camt.053 with 100,000 lines, 54 MB | 0.43 s | |
-| `statements`: MT940 with 100,000 lines | 0.14 s | |
 
 Time grows with the entries, not with their square. In the worst case, when very many have the same number or amount, `steps` ends it after about a second, and `cut` says so.
 
@@ -223,9 +418,9 @@ It uses one core and starts no threads; give long lists to a background task.
 | --- | --- | --- |
 | Putting together | Hyperswitch Recon | A service of its own, tied to a payment platform |
 | | polars, DataFusion | Joining by a number is the first step only: that it is the only way, sums, numbers in texts and what is left open would all have to be written around it |
+| | recon-kit 0.2 | One with one only, by amount and day alone, which it calls exact: numbers in texts are not looked at |
 | Sums | subset_sum, dpss | Find one solution or all; whether there is a second is the question here, and that has to be found soon |
 | XML | quick-xml | Used |
-| | recon-kit 0.2 | One with one only, by amount and day alone, which it calls exact: numbers in texts are not looked at |
 | camt | sepa 0.12 | Made for payment files, very complete; of 28 example files of banks it reads 21 (it wants the namespace, and no older versions), and 32 MB at most. This crate reads all 28 |
 | MT940 | mt940 1.1 | As strict as the book, which banks are not: of 33 example files of banks it reads 15. This crate reads all but one, which has no closing balance |
 

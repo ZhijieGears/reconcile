@@ -44,7 +44,13 @@ pub(super) fn read(file: &str, most: usize) -> Result<Vec<Statement>, Error> {
                         && last.closing == statement.opening =>
                 {
                     last.closing = statement.closing;
+                    last.to = statement.to;
                     last.lines.extend(statement.lines);
+                    last.notes.extend(statement.notes);
+                    last.sums = match (last.sums, statement.sums) {
+                        (Some(one), Some(two)) => Some(one && two),
+                        (one, two) => one.or(two),
+                    };
                 }
                 _ => out.push(statement),
             }
@@ -102,6 +108,7 @@ fn one(fields: &[Field<'_>], end: usize) -> Result<(Statement, bool, bool), Erro
     let mut statement = Statement::default();
     let (mut begins, mut ends) = (true, true);
     let mut before = "";
+    let mut counts = Vec::new();
     for field in fields {
         let damaged = || Error::Damaged(field.at);
         match field.tag {
@@ -116,13 +123,15 @@ fn one(fields: &[Field<'_>], end: usize) -> Result<(Statement, bool, bool), Erro
                     .clone_into(&mut statement.number);
             }
             "60F" | "60M" => {
-                let (amount, currency) = balance(field.first()).ok_or_else(damaged)?;
+                let (amount, currency, day) = balance(field.first()).ok_or_else(damaged)?;
+                statement.from = Some(day);
                 statement.opening = Some(amount);
                 statement.currency = currency;
                 begins = field.tag == "60F";
             }
             "62F" | "62M" => {
-                let (amount, _) = balance(field.first()).ok_or_else(damaged)?;
+                let (amount, _, day) = balance(field.first()).ok_or_else(damaged)?;
+                statement.to = Some(day);
                 statement.closing = Some(amount);
                 ends = field.tag == "62F";
             }
@@ -143,9 +152,22 @@ fn one(fields: &[Field<'_>], end: usize) -> Result<(Statement, bool, bool), Erro
                     about(line, field);
                 }
             }
+            "86" => statement.note(&field.lines.join(" ")),
+            // What the bank counted of what goes out, and of what comes in.
+            "90D" | "90C" => {
+                let comes = field.tag == "90C";
+                let is = counted(field.first(), comes, &statement).ok_or_else(damaged)?;
+                statement.sums = Some(statement.sums.unwrap_or(true) && is);
+                counts.push(comes);
+            }
             _ => {}
         }
         before = field.tag;
+    }
+    // Counted on one side only: of the other one nothing is known.
+    let is_known = |l: &Line| l.pending || counts.contains(&(l.amount > 0));
+    if statement.sums == Some(true) && !statement.lines.iter().all(is_known) {
+        statement.sums = None;
     }
     // What says how much there was says how much there is: else the rest is missing.
     if statement.opening.is_some() && statement.closing.is_none() {
@@ -158,10 +180,20 @@ fn one(fields: &[Field<'_>], end: usize) -> Result<(Statement, bool, bool), Erro
     Ok((statement, begins, ends))
 }
 
+/// `12EUR1234,56`: whether there are so many lines with so much.
+fn counted(text: &str, comes: bool, statement: &Statement) -> Option<bool> {
+    let end = text.find(|c: char| !c.is_ascii_digit())?;
+    let (count, rest) = text.split_at_checked(end)?;
+    let amount = units(rest.get(3..)?.trim(), rest.get(..3)?)?;
+    let lines = statement.lines.iter().filter(|l| (l.amount > 0) == comes);
+    let sum: i128 = lines.clone().map(|l| i128::from(l.amount).abs()).sum();
+    Some(count.parse() == Ok(lines.count()) && sum == i128::from(amount))
+}
+
 /// `C251231EUR1234,56`
-fn balance(text: &str) -> Option<(i64, String)> {
+fn balance(text: &str) -> Option<(i64, String, Date)> {
     let currency = text.get(7..10)?;
-    day(text.get(1..7)?)?;
+    let day = day(text.get(1..7)?)?;
     let amount = text.get(10..)?.trim();
     // There always is a comma: without one it breaks off.
     if !amount.contains(',') || amount.contains(['.', '-', '+']) {
@@ -169,8 +201,8 @@ fn balance(text: &str) -> Option<(i64, String)> {
     }
     let amount = units(amount, currency)?;
     match text.get(..1)? {
-        "C" => Some((amount, currency.to_owned())),
-        "D" => Some((-amount, currency.to_owned())),
+        "C" => Some((amount, currency.to_owned(), day)),
+        "D" => Some((-amount, currency.to_owned(), day)),
         _ => None,
     }
 }
@@ -288,6 +320,11 @@ fn is_iban(text: &str) -> bool {
             Some((rest * if value < 10 { 10 } else { 100 } + value) % 97)
         });
     rest == Some(1)
+}
+
+/// The same with blanks between.
+pub(super) fn is_iban_written(text: &str) -> bool {
+    is_iban(&text.replace(' ', ""))
 }
 
 /// What is said about a line: as German banks cut it up, with codes between slashes, or as it comes.
@@ -438,6 +475,11 @@ fn slashes(line: &mut Line, text: &str) -> bool {
                 parts.nth(1).unwrap_or("").clone_into(&mut line.name);
             }
             "TRTP" => said.clone_into(&mut line.sort),
+            // Returned, and why.
+            "RTRN" => {
+                line.reversal = true;
+                said.clone_into(&mut line.reason);
+            }
             _ => {}
         }
     }

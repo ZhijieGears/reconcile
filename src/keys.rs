@@ -7,7 +7,7 @@ use std::hash::{BuildHasherDefault, DefaultHasher};
 pub(crate) type Map<K, V> = HashMap<K, V, BuildHasherDefault<DefaultHasher>>;
 
 /// A letter of the usual width: `Ａ－１` is written with those of Chinese.
-fn narrow(letter: char) -> char {
+pub(crate) fn narrow(letter: char) -> char {
     match letter {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(letter as u32 - 0xFEE0).unwrap_or(letter),
         '\u{2010}'..='\u{2015}' => '-',
@@ -45,8 +45,7 @@ pub(crate) fn key(number: &str) -> String {
 
 /// Which numbers there are, each with what stands for it.
 pub(crate) struct Keys {
-    /// By currency and number.
-    all: Map<(u32, String), u32>,
+    all: Map<String, u32>,
     /// How each was written.
     pub written: Vec<String>,
     longest: usize,
@@ -92,14 +91,14 @@ impl Keys {
     }
 
     /// The place of a number that belongs to an entry; None if nothing is left of it.
-    pub fn add(&mut self, currency: u32, number: &str) -> Option<u32> {
+    pub fn add(&mut self, number: &str) -> Option<u32> {
         let key = key(number);
         if key.is_empty() {
             return None;
         }
         self.longest = self.longest.max(key.len());
         let next = self.written.len() as u32;
-        let place = *self.all.entry((currency, key)).or_insert(next);
+        let place = *self.all.entry(key).or_insert(next);
         if place == next {
             self.written.push(number.trim().to_owned());
         }
@@ -107,11 +106,10 @@ impl Keys {
     }
 
     /// The numbers of others a text names, of so many letters at least.
-    pub fn find(&self, currency: u32, text: &str, least: usize, out: &mut Vec<u32>) {
+    pub fn find(&self, text: &str, least: usize, out: &mut Vec<u32>) {
         let (letters, pieces) = cut(text);
         // Where each found one begins and ends, by pieces.
         let mut found: Vec<(usize, usize, u32)> = Vec::new();
-        let mut ask = (currency, String::new());
         for (from, first) in pieces.iter().enumerate() {
             // Letters may be stuck to its front, `RE4711`; digits may not.
             if first.before == Gap::None && from > 0 && !first.digits {
@@ -150,9 +148,7 @@ impl Keys {
                 if part.chars().count() < if spaces { least.max(BROKEN) } else { least } {
                     continue;
                 }
-                ask.1.clear();
-                ask.1.push_str(part);
-                if let Some(place) = self.all.get(&ask) {
+                if let Some(place) = self.all.get(part) {
                     found.push((from, to, *place));
                 }
             }
@@ -171,7 +167,7 @@ impl Keys {
                 |(f, t, _): &(usize, usize, u32)| f <= from && to <= t && (f, t) != (from, to);
             if !found.iter().any(inside) {
                 out.push(*place);
-                self.go_on(currency, &letters, &pieces, &covered, (*from, *to), out);
+                self.go_on(&letters, &pieces, &covered, (*from, *to), out);
             }
         }
     }
@@ -179,7 +175,6 @@ impl Keys {
     /// `RE-26-1001, 1002 and 1003`: digits behind a number that stand for its last ones.
     fn go_on(
         &self,
-        currency: u32,
         letters: &str,
         pieces: &[Piece],
         covered: &[bool],
@@ -225,11 +220,43 @@ impl Keys {
                 return;
             };
             let number = format!("{front}{digits}");
-            if let Some(place) = self.all.get(&(currency, short(&number).to_owned())) {
+            if let Some(place) = self.all.get(short(&number)) {
                 out.push(*place);
             }
         }
     }
+}
+
+/// Whether a text names another number that looks like this one: the same letters, as many digits, `RE-2025-0815` for `RE-2026-0815`.
+pub(crate) fn names_another(number: &str, text: &str) -> bool {
+    let wanted = key(number);
+    if !wanted.bytes().any(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let like = |part: &str| {
+        let part = short(part);
+        let alike = |(a, b): (char, char)| a == b || a.is_ascii_digit() && b.is_ascii_digit();
+        part != wanted
+            && part.chars().count() == wanted.chars().count()
+            && part.chars().zip(wanted.chars()).all(alike)
+    };
+    let (letters, pieces) = cut(text);
+    pieces.iter().enumerate().any(|(from, first)| {
+        let glued = first.before == Gap::None && from > 0 && !first.digits;
+        let more = pieces.iter().enumerate().skip(from + 1);
+        // As long as nothing stands between that ends a number.
+        let ends = more.take_while(|(_, p)| p.before != Gap::Other);
+        !glued
+            && [(from, first)]
+                .into_iter()
+                .chain(ends.take(PIECES - 1))
+                .filter(|(to, _)| {
+                    !pieces
+                        .get(to + 1)
+                        .is_some_and(|next| next.before == Gap::None || next.cents)
+                })
+                .any(|(_, last)| letters.get(first.from..last.to).is_some_and(like))
+    })
 }
 
 /// The letters of a text as they are compared, and where its pieces are in them.
@@ -276,10 +303,10 @@ mod tests {
     fn found(numbers: &[&str], text: &str) -> Vec<String> {
         let mut keys = Keys::new();
         for number in numbers {
-            keys.add(0, number);
+            keys.add(number);
         }
         let mut out = Vec::new();
-        keys.find(0, text, 4, &mut out);
+        keys.find(text, 4, &mut out);
         out.iter()
             .map(|n| keys.written[*n as usize].clone())
             .collect()
@@ -335,6 +362,25 @@ mod tests {
         ] {
             assert_eq!(found(&all, text), all[..1], "{text}");
         }
+    }
+
+    #[test]
+    fn another_number_of_the_same_kind() {
+        for text in ["Rechnung RE-2025-0815", "RE 2026 0816 danke", "re20260001"] {
+            assert!(names_another("RE-2026-0815", text), "{text}");
+        }
+        for text in [
+            "RE-2026-0815",
+            "AB-2025-0815",
+            "RE-2025-815",
+            "RE-2025-08156",
+            "thanks",
+            "2025 0815",
+        ] {
+            assert!(!names_another("RE-2026-0815", text), "{text}");
+        }
+        assert!(names_another("4711", "paid 4712") && !names_another("4711", "4.712,00 and 47120"));
+        assert!(!names_another("RENT", "RATE"));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use reconcile::{Entry, Match, Outcome, Rules, reconcile};
+use reconcile::{Discount, Entry, Fee, Kind, Match, Outcome, Rate, Rules, reconcile};
 
 use crate::entry;
 
@@ -167,7 +167,7 @@ fn nothing_is_ever_put_together_wrongly() {
                 .chain(one.right.iter().map(|n| right[*n].0))
                 .collect();
             assert_eq!(of.len(), 1, "{round}: {one:?}");
-            assert!(one.difference.abs() <= difference && !one.numbers.is_empty());
+            assert!(one.difference.unwrap().abs() <= difference && !one.numbers.is_empty());
             found += 1;
         }
         // All that have their number and add up: eight of twelve.
@@ -200,12 +200,15 @@ fn said(out: &Outcome, left: &[usize], right: &[usize]) -> Vec<String> {
     };
     let one = |m: &Match| {
         format!(
-            "{:?} {:?} {:?} {:?} {}",
+            "{:?} {:?} {:?} {:?} {} {:?} {:?} {:?}",
             places(&m.left, left),
             places(&m.right, right),
             m.numbers,
             m.parties,
-            m.days
+            m.days,
+            m.names,
+            m.difference,
+            m.why
         )
     };
     let mut all: Vec<String> = out.matched.iter().map(one).collect();
@@ -265,4 +268,119 @@ fn the_sides_do_not_matter() {
     let mut first: Vec<_> = one.matched.into_iter().map(|m| (m.left, m.right)).collect();
     first.sort();
     assert_eq!(first, other);
+}
+
+/// Paid with a discount, less a fee, in part, in another currency, or for somebody else's number; and how many of each.
+fn differing(dice: &mut Dice, count: usize) -> (Of, Of, [usize; 5]) {
+    let (mut left, mut right, mut kinds) = (Of::new(), Of::new(), [0; 5]);
+    for n in 0..count {
+        let amount = 5_000 + dice.next(500_000) as i64;
+        let (day, late) = (dice.next(300) as i32, dice.next(11) as i32);
+        let number = format!("RE-2026-{n:05}");
+        let who = format!("Customer {n}");
+        let mut asked = entry(amount, day, &[&number], &[], &[&who]);
+        let two = (amount * 2 + 50) / 100;
+        asked.discounts = vec![Discount {
+            until: asked.date + jiff::Span::new().days(10),
+            amount: two,
+        }];
+        let text = written(dice, 2026, n);
+        let mut paid = entry(amount, day + late, &[], &[&text], &[&who]);
+        let kind = dice.next(5);
+        kinds[kind] += 1;
+        match kind {
+            0 => paid.amount -= two,
+            1 => paid.amount -= (amount * 14 + 500) / 1000 + 25,
+            2 => paid.amount = 1 + dice.next(amount as usize / 2) as i64,
+            3 => {
+                paid.currency = "USD".into();
+                paid.amount = amount * (10_700 + dice.next(200) as i64) / 10_000;
+            }
+            // Its own invoice has another number: the one it names is of the next customer, and larger.
+            _ => {
+                let mut other = asked.clone();
+                other.amount += 1_000 + dice.next(5_000) as i64;
+                other.discounts.clear();
+                other.parties = vec![format!("Customer {n} b")];
+                left.push((count + n, other));
+                asked.numbers = vec![format!("RE-2026-9{n:05}")];
+            }
+        }
+        left.push((n, asked));
+        right.push((n, paid));
+    }
+    dice.mix(&mut left);
+    dice.mix(&mut right);
+    (left, right, kinds)
+}
+
+fn all_rules() -> Rules {
+    let (eur, usd) = ("EUR".to_owned(), "USD".to_owned());
+    Rules {
+        fees: vec![Fee {
+            currency: eur.clone(),
+            fixed: 25,
+            percent: "1.4".into(),
+        }],
+        rates: vec![Rate {
+            from: eur,
+            to: usd,
+            rate: "1.08".into(),
+            percent: "1.5".into(),
+        }],
+        partial: true,
+        party: true,
+        ..Rules::default()
+    }
+}
+
+#[test]
+fn what_differs_as_usual_is_told_and_never_wrong() {
+    let mut dice = Dice(0x0123_4567_89AB_CDEF);
+    let (left, right, wanted) = differing(&mut dice, 4000);
+    let out = reconcile(&only(&left), &only(&right), &all_rules()).unwrap();
+    whole(&out, left.len(), right.len());
+    let mut kinds = [0; 5];
+    for one in &out.matched {
+        assert_eq!((one.left.len(), one.right.len()), (1, 1));
+        assert_eq!(left[one.left[0]].0, right[one.right[0]].0, "{one:?}");
+        let told: i64 = one.why.iter().map(|(_, by)| by).sum();
+        assert_eq!(one.difference, Some(told));
+        match one.why.first() {
+            Some((Kind::Discount, _)) => kinds[0] += 1,
+            Some((Kind::Fee, _)) => kinds[1] += 1,
+            Some((Kind::Part, _)) => kinds[2] += 1,
+            // Exactly the rate, or near to it.
+            Some((Kind::Rate, _)) | None => kinds[3] += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(kinds[..4], wanted[..4]);
+    // Those with the wrong number: both ways are shown, the right one, too.
+    let mut shown = 0;
+    for unsure in &out.unsure {
+        let right_way = |w: &&Match| left[w.left[0]].0 == right[w.right[0]].0;
+        shown += unsure.ways.iter().filter(right_way).count();
+    }
+    assert_eq!((out.unsure.len(), shown), (wanted[4], wanted[4]));
+}
+
+#[test]
+fn the_order_does_not_matter_for_the_rules_either() {
+    let mut dice = Dice(0xFEDC_BA98_7654_0000);
+    let (left, right, _) = differing(&mut dice, 400);
+    let (left, right) = (only(&left), only(&right));
+    let same = |count: usize| (0..count).collect::<Vec<_>>();
+    let first = reconcile(&left, &right, &all_rules()).unwrap();
+    let first = said(&first, &same(left.len()), &same(right.len()));
+    for _ in 0..4 {
+        let (mut a, mut b) = (same(left.len()), same(right.len()));
+        dice.mix(&mut a);
+        dice.mix(&mut b);
+        let mixed = |list: &[Entry], order: &[usize]| {
+            order.iter().map(|n| list[*n].clone()).collect::<Vec<_>>()
+        };
+        let out = reconcile(&mixed(&left, &a), &mixed(&right, &b), &all_rules()).unwrap();
+        assert_eq!(said(&out, &a, &b), first);
+    }
 }

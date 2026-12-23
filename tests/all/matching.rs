@@ -63,7 +63,9 @@ fn number_and_amount_together_are_certain() {
                 numbers: vec!["RE-2026-0815".into()],
                 parties: vec!["DE89370400440532013000".into()],
                 days: 2,
-                difference: 0,
+                difference: Some(0),
+                names: vec![],
+                why: vec![],
             },
             Match {
                 left: vec![1],
@@ -71,7 +73,9 @@ fn number_and_amount_together_are_certain() {
                 numbers: vec!["RE-2026-0816".into()],
                 parties: vec![],
                 days: 40,
-                difference: 0,
+                difference: Some(0),
+                names: vec![],
+                why: vec![],
             },
         ]
     );
@@ -95,7 +99,7 @@ fn a_cent_off_is_not_the_same_unless_it_may_be() {
     assert_eq!(out.matched, []);
     let one = |n: usize| (Doubt::Amount, vec![(vec![n], vec![n])]);
     assert_eq!(doubts(&out), [one(0), one(1)]);
-    assert_eq!(out.unsure[1].ways[0].difference, -50);
+    assert_eq!(out.unsure[1].ways[0].difference, Some(-50));
 
     let rules = Rules {
         difference: 1,
@@ -103,7 +107,7 @@ fn a_cent_off_is_not_the_same_unless_it_may_be() {
     };
     let out = reconcile(&left, &right, &rules).unwrap();
     assert_eq!(pairs(&out.matched), [(vec![0], vec![0])]);
-    assert_eq!(out.matched[0].difference, 1);
+    assert_eq!(out.matched[0].difference, Some(1));
     assert_eq!(doubts(&out), [one(1)]);
 }
 
@@ -131,8 +135,17 @@ fn currencies_are_never_mixed() {
     let mut right = left.clone();
     right[0].currency = "USD".into();
     let out = usual(&left, &right);
+    // The number says they belong together, the amounts say nothing: shown, never certain.
+    assert_eq!(out.matched, []);
+    assert_eq!(doubts(&out), [(Doubt::Currency, vec![(vec![0], vec![0])])]);
+    assert_eq!(out.unsure[0].ways[0].difference, None);
+
+    // Without a number nothing puts them together.
+    let mut left = left;
+    left[0].numbers.clear();
+    right[0].numbers.clear();
     assert_eq!(
-        out,
+        usual(&left, &right),
         Outcome {
             left: vec![0],
             right: vec![0],
@@ -543,6 +556,7 @@ fn different_numbers_are_never_twice() {
             .collect(),
         texts: vec![],
         parties: vec!["Tank AG".into()],
+        ..Entry::default()
     };
     let twice = |list: &[Entry]| -> Vec<Vec<usize>> {
         let found = duplicates(list, &Rules::default()).unwrap();
@@ -569,6 +583,7 @@ fn several_invoices_in_short() {
         numbers: vec![number.into()],
         texts: vec![text.into()],
         parties: vec![],
+        ..Entry::default()
     };
     let left = [
         entry(119_000, "RE-26-1001", ""),
