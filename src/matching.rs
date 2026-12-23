@@ -122,6 +122,9 @@ const WAYS: usize = 1_000_000;
 /// So alike names are told as a hint.
 const ALIKE: u8 = 85;
 
+/// So many are tried whether they could be meant instead. If there are more, it is taken for possible.
+const TRIED: usize = 1000;
+
 /// Of so many times the ways that are listed those with a like name are looked for.
 const STRANGERS: usize = 5;
 
@@ -483,7 +486,7 @@ impl<'a> Work<'a> {
                 let item = self.item(n);
                 if level != Level::Exact
                     && item.side == Side::Right
-                    && !self.elsewhere(u32::MAX, item, &owed).is_empty()
+                    && self.is_elsewhere(u32::MAX, item, &owed)
                 {
                     against.push(n);
                 }
@@ -628,7 +631,7 @@ impl<'a> Work<'a> {
                     && only(&one.named)
                     && !self.for_another(item, one)
                     && !self.is_somebody_else(item, one)
-                    && self.elsewhere(n, one, &owed).is_empty()
+                    && !self.is_elsewhere(n, one, &owed)
             };
             let paid: i64 = linked.iter().map(|o| self.amount(*o)).sum();
             if linked.is_empty()
@@ -723,15 +726,20 @@ impl<'a> Work<'a> {
                 Map::default()
             };
             for (way, doubt) in all.into_iter().zip(doubts) {
-                let mut ways = vec![way.clone()];
+                let (mut ways, mut more) = (vec![way.clone()], false);
                 if doubt == Doubt::Amount {
                     for n in way.right.iter().copied() {
-                        for left in self.elsewhere(u32::MAX, self.item(n), &owed) {
-                            ways.push(Way::new(Side::Left, left, vec![n]));
+                        if ways.len() > self.rules.ways {
+                            more = true;
+                            break;
                         }
+                        let (others, are_more) = self.elsewhere(u32::MAX, self.item(n), &owed);
+                        more |= are_more;
+                        let others = others.into_iter();
+                        ways.extend(others.map(|o| Way::new(Side::Left, o, vec![n])));
                     }
                 }
-                self.unsure(doubt, ways, false);
+                self.unsure(doubt, ways, more);
             }
         }
     }
@@ -763,8 +771,8 @@ impl<'a> Work<'a> {
     }
 
     /// The open ones of a side, by currency, whom they are with, and amount.
-    fn by_amount(&self, side: Side) -> Map<Place, Vec<(i32, u32)>> {
-        let mut all: Map<Place, Vec<(i32, u32)>> = Map::default();
+    fn by_amount(&self, side: Side) -> Owed {
+        let mut all = Owed::default();
         for n in 0..self.count() {
             let item = self.item(n);
             if item.state != State::Open || item.amount() == 0 || item.side != side {
@@ -798,20 +806,30 @@ impl<'a> Work<'a> {
         own.any(|number| said().any(|text| names_another(number, text)))
     }
 
-    /// Others of the first list that are of the same party and amount as this one of the second: perhaps the number is wrong.
-    fn elsewhere(
-        &self,
-        than: u32,
-        right: &Item<'_>,
-        owed: &Map<Place, Vec<(i32, u32)>>,
-    ) -> Vec<u32> {
+    /// Others of the first list that are of the same party and amount as this one of the second: perhaps the number is wrong. As many as are listed, and whether there may be more.
+    fn elsewhere(&self, than: u32, right: &Item<'_>, owed: &Owed) -> (Vec<u32>, bool) {
         let whom = self.whom(right, false).chain(self.whom(right, true));
-        let places = whom.filter_map(|p| owed.get(&(right.money.currency, p, right.amount())));
-        let mut all: Vec<u32> = places.flatten().map(|(_, n)| *n).collect();
-        all.retain(|n| *n != than && self.is_open(*n) && self.in_time(self.item(*n), right));
-        all.sort_unstable();
-        all.dedup();
-        all
+        let mut all = Vec::new();
+        for party in whom {
+            let place = (right.money.currency, party, right.amount());
+            let list = owed.get(&place).into_iter().flatten();
+            // In the order of the days: what comes later is never taken back.
+            let list = list.take_while(|(day, _)| !self.back || *day <= right.day());
+            for (tried, (_, n)) in list.enumerate() {
+                if tried == TRIED || all.len() > self.rules.ways {
+                    return (all, true);
+                }
+                if *n != than && self.is_open(*n) && !all.contains(n) {
+                    all.push(*n);
+                }
+            }
+        }
+        (all, false)
+    }
+
+    /// Whether there are such.
+    fn is_elsewhere(&self, than: u32, right: &Item<'_>, owed: &Owed) -> bool {
+        self.elsewhere(than, right, owed) != (Vec::new(), false)
     }
 
     /// Whether both have names, and none is like one of the other.
@@ -841,23 +859,23 @@ impl<'a> Work<'a> {
             if item.state != State::Open || item.side != Side::Left || item.amount() == 0 {
                 continue;
             }
-            // Whoever it could be, written alike or nearly so, whenever it was.
-            let could = |item: &Item<'_>, side| {
-                let mut all: Vec<u32> = Vec::new();
+            // Whoever it could be, written alike or nearly so, whenever it was; None if that is not one alone.
+            let could = |item: &Item<'_>, side| -> Option<u32> {
+                let mut only = None;
                 for party in self.whom(item, false).chain(self.whom(item, true)) {
                     let place = (item.money.currency, party, item.amount());
-                    let found = sides.of(side).get(&place).into_iter().flatten();
-                    all.extend(found.map(|(_, n)| *n));
                     if waiting.contains_key(&place) {
-                        // Two are never the only one.
-                        all.extend([u32::MAX, u32::MAX - 1]);
+                        return None;
+                    }
+                    for (_, n) in sides.of(side).get(&place).into_iter().flatten() {
+                        if *only.get_or_insert(*n) != *n {
+                            return None;
+                        }
                     }
                 }
-                all.sort_unstable();
-                all.dedup();
-                all
+                only
             };
-            let [only] = could(item, Side::Right)[..] else {
+            let Some(only) = could(item, Side::Right) else {
                 continue;
             };
             let Some(one) = self.items.get(only as usize) else {
@@ -866,7 +884,7 @@ impl<'a> Work<'a> {
             let same = item.parties.iter().any(|p| one.parties.contains(p));
             if same
                 && item.money.currency == one.money.currency
-                && could(one, Side::Left) == [n]
+                && could(one, Side::Left) == Some(n)
                 && one.day().abs_diff(item.day()) <= self.rules.days
                 && self.in_time(item, one)
                 && !self.for_another(item, one)
@@ -1181,6 +1199,9 @@ impl<'a> Work<'a> {
 
 /// Currency, whom it is with or 0 for anybody, amount.
 type Place = (u32, u32, i64);
+
+/// By that, the day and the place of each, in the order of the days.
+type Owed = Map<Place, Vec<(i32, u32)>>;
 
 /// Names taken apart, each once.
 #[derive(Default)]

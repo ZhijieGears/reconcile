@@ -488,6 +488,10 @@ fn which_currency_the_amount_is_in() {
         ("CHF", vec![-500], false)
     );
     assert_eq!(proposal.columns.amount, Amount::Two { into: 2, out: 3 });
+    // Three places, or thousands.
+    let file = b"Date;Text;Amount\n2026-12-31;some text;-1.234\n";
+    assert_eq!(columns(file, "KWD").unwrap().unsure, ["point"]);
+    assert_eq!(columns(file, "EUR").unwrap().unsure, [""; 0]);
     // One balance alone proves nothing.
     assert_eq!(
         (read.opening, read.closing, read.adds_up()),

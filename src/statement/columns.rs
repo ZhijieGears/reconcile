@@ -13,7 +13,7 @@ pub struct Proposal {
     pub columns: Columns,
     /// The balances behind the lines agree with every amount: which column is the amount, and which way it goes, is certain.
     pub proven: bool,
-    /// What the file leaves open, to be looked at by somebody: `days` if 3/4 can be in March or April; `amount`, `booked`, `currency`, `name`, `party` if others could be it as well (a party is then left open); `texts` if it was only taken for the longest; `rows` if some between the lines are none, where [`table`](super::table()) will stop.
+    /// What the file leaves open, to be looked at by somebody: `days` if 3/4 can be in March or April; `point` if 1.234 can be a thousand; `amount`, `booked`, `currency`, `name`, `party` if others could be it as well (a party is then left open); `texts` if it was only taken for the longest; `rows` if some between the lines are none, where [`table`](super::table()) will stop.
     pub unsure: Vec<&'static str>,
     /// Columns with something in them that are not used.
     pub rest: Vec<usize>,
@@ -296,6 +296,19 @@ impl Table<'_> {
         } else {
             ('.', dots)
         };
+        // `1.234` in a currency with three places can be either.
+        let with = |point: char| {
+            money
+                .iter()
+                .flat_map(move |n| self.cells(*n))
+                .map(move |t| amount(t, point, self.currency))
+        };
+        if with('.')
+            .zip(with(','))
+            .any(|(a, b)| a.is_some() && b.is_some() && a != b)
+        {
+            unsure.push("point");
+        }
         // Numbers of invoices are plain digits, too: amounts mostly have cents.
         let has_cents = |n: &usize| {
             crate::money::decimals(self.currency) == 0 || self.cells(*n).any(|t| t.contains(point))

@@ -501,3 +501,18 @@ fn terms_that_cannot_be_are_errors() {
     also.also = vec![(100, "Euro".into())];
     assert_eq!(side(&[], &[also]), "bad_currency: right 0");
 }
+
+/// If each were compared with each, this would take minutes.
+#[test]
+fn very_many_alike_with_every_rule() {
+    let rules = Rules {
+        difference: 100,
+        partial: true,
+        party: true,
+        fees: fees(&[("EUR", 25, "1.4"), ("EUR", 0, "2.9")]).fees,
+        ..rates("EUR", "USD", "1.08", "2")
+    };
+    let all = vec![entry(1_990, 0, &[], &[], &["Muster GmbH"]); 60_000];
+    let (matched, unsure) = run(&all, &all[1..], &rules);
+    assert_eq!((matched.len(), unsure.len()), (0, 1));
+}

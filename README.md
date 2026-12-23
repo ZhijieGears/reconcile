@@ -74,7 +74,7 @@ What to put where decides how good the result is:
 | Field of `Entry` | |
 | --- | --- |
 | `amount: i64` | Say it from the same side in both lists: an open invoice to a customer and his payment are both above nought, a credit note and what is paid back both below. Bills to be paid are below, as they are on the bank statement |
-| `currency: String` | Three capital letters |
+| `currency: String` | Three capital letters. Different ones are only certain by a rate you give, or by `also` |
 | `date: jiff::civil::Date` | Counts where there is no number, and for discounts |
 | `numbers: Vec<String>` | Numbers that name **this one** business in both lists: invoice, order, delivery, reference of a payment, number of a payout. A customer or contract number comes back every month and would put the wrong ones together: it is a party |
 | `texts: Vec<String>` | Free text. The numbers of the other list are looked for in it |
@@ -145,14 +145,14 @@ assert_eq!(why, [vec![(Kind::Discount, -20_00)], vec![(Kind::Fee, -1_65)], vec![
 | `difference: i64` | 0 | So much two amounts may differ, in the smallest unit whatever the currency: for cents rounded another way. Between two entries only; several have to add up to the last cent |
 | `fees: Vec<Fee>` | none | What may have been kept back from the amounts of the first list, each by itself or once from their sum: any of these. Always less comes in, and more goes out |
 | `rates: Vec<Rate>` | none | One `from` is `rate` of `to`, used both ways; `percent`: so far off it may be. With more than one rate for a pair, any of them |
-| `partial: bool` | `false` | Less than is asked for is certain, too: `Kind::Part` is what stays open. Not if the name is clearly another one, or the text names other numbers, or the same party has an entry of just that amount |
+| `partial: bool` | `false` | Less than is asked for is certain, too: `Kind::Part` is what stays open; next time give the invoice with only that as its amount. Not if the name is clearly another one, or the text names other numbers, or the same party has an entry of just that amount |
 | `party: bool` | `false` | The same party with the same amount within `days` is certain without a number, if neither has another such. **Only if every payment has its invoice in the list:** where it has not, what is paid every month goes with the wrong one |
 | `days: u32` | 5 | Days between two entries that have no number in common, at most |
 | `least: usize` | 4 | Letters and digits of a number so that it is looked for in texts |
 | `parts: usize` | 5 | How many entries at most make up one in steps 4 and 6 below; 12 at most |
 | `among: usize` | 40 | Out of how many; if there are more, no sums are tried; 1000 at most |
 | `ways: usize` | 10 | Ways listed for one doubt, at most |
-| `steps: u64` | 50,000,000 | What is tried and compared in all, about a second |
+| `steps: u64` | 50,000,000 | What is tried and compared in all, one to three seconds |
 | `entries: usize` | 200,000 | Entries in each list |
 | `letters: usize` | 10,000 | Bytes of all numbers, texts and parties of one entry |
 
@@ -309,7 +309,7 @@ assert_eq!((one.lines[0].amount, one.opening, one.adds_up()), (1119_00, Some(255
 
 `Columns` has only public fields: `separator`, `skip` and `foot` (rows before the heads and behind the last line), `heads`, `days`, `point` (before the cents), then columns by their place: `booked`, `valued`, `amount`, `balance`, `currencies` (with `currency` for lines without any), `numbers`, `texts`, `name`, `party`, `sort`. `Amount` is `One(n)`, `Turned(n)` if what goes out is above nought, `Two { into, out }`, or `Marked { amount, mark, into, out }` if another column says `C` or `D`. Heads that are used have to be the same next time, else it is the error `other_heads`: a file that has changed is not read wrongly. A row without a day and an amount that only has a text is more of the text above it.
 
-`Proposal::unsure` holds what is only a guess: `days` (3/4 in March or April), `amount` (which column, or whether it came in or went out), `booked`, `currency`, `name`, `party` (several could be it), `texts` (the longest was taken), `rows` (some between the lines are none: `table` will be `damaged` there). `Proposal::rest` are the columns nobody uses.
+`Proposal::unsure` holds what is only a guess: `days` (3/4 in March or April), `point` (1.234 dinars or 1,234), `amount` (which column, or whether it came in or went out), `booked`, `currency`, `name`, `party` (several could be it), `texts` (the longest was taken), `rows` (some between the lines are none: `table` will be `damaged` there). `Proposal::rest` are the columns nobody uses.
 
 ## What became of a list
 
@@ -430,7 +430,7 @@ Measured on one core of a laptop (Intel i5-12450H), optimised build; invoices ag
 
 `changes` takes 5,000,000 lines and 1,000 columns, `three_way` 1,000,000 lines in each list. To a program `reconcile` adds 0.6 MB, `statements` 0.2 MB more, `table` with `columns` 0.13 MB, each of the others less than 0.1 MB.
 
-Time grows with the entries, not with their square. In the worst case, when very many have the same number or amount, `steps` ends it after about a second, and `cut` says so.
+Time grows with the entries, not with their square. In the worst case, when very many have the same number or amount, `steps` ends it after one to three seconds, and `cut` says so. Reading the texts comes on top: 10 to 50 MB a second.
 
 It uses one core and starts no threads; give long lists to a background task.
 
