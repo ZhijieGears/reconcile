@@ -441,17 +441,20 @@ const WORDS: [&str; 16] = [
 
 /// Whether a line takes something back, by what its text says, and why.
 fn returned(line: &mut Line) {
-    let mut reason = None;
-    let mut is_said = false;
-    for text in &line.texts {
-        let text = crate::names::large(text);
-        for word in text.split(|c: char| !c.is_alphanumeric()) {
-            is_said |= WORDS.contains(&word);
+    let cut = |c: char| !c.is_alphanumeric();
+    // Few lines have one, and to look for it is quick.
+    let reason = line
+        .texts
+        .iter()
+        .flat_map(|t| t.split(cut))
+        .find_map(|word| {
             let mut all = REASONS.iter().map(|(code, _)| *code);
-            reason = reason.or(all.find(|code| *code == word));
-        }
+            all.find(|code| word.eq_ignore_ascii_case(code))
+        });
+    if reason.is_some() && !line.reversal {
+        let mut texts = line.texts.iter().map(|text| crate::names::large(text));
+        line.reversal = texts.any(|text| text.split(cut).any(|word| WORDS.contains(&word)));
     }
-    line.reversal |= is_said && reason.is_some();
     if !line.reversal {
         line.reason.clear();
     } else if let (Some(reason), true) = (reason, is_number(&line.reason)) {

@@ -122,7 +122,7 @@ What to put where decides how good the result is:
 | --- | --- | --- |
 | `Several` | Number and amount agree, in more ways than one: paid twice, once with the discount and once without, once in parts and once at once, or two invoices of the same amount in one text | Which of the ways; is one to be paid back? |
 | `Party` | Number and amount agree, but the names are clearly not the same, or whoever paid has an open one of just that amount himself | Did he pay for the other, or is the number wrong? If others often pay: `Rules::strangers` |
-| `Number` | The amounts agree, but what stands in the text may be no such number: a day, a post code, an amount, only the end of another number, or a longer one (`RE-1001-1`) | Is this number meant? |
+| `Number` | The amounts agree, but what stands in the text may be no such number: a day, a post code, an amount, only the end of another number, or a longer one (`RE-1001-1`). An invoice that is surely named, with another amount, is among the ways | Is this number meant? |
 | `Back` | It agrees, and with the same number as much or more went back | Is it open again? Then take both out; `returned` finds what the bank calls a return |
 | `Part` | Some of the entries with the number add up, others with it are left over | Is it these? |
 | `Group` | Several on both sides, only all together they agree | Book them together? |
@@ -180,7 +180,7 @@ assert_eq!(why, [vec![(Kind::Discount, -20_00)], vec![(Kind::Fee, -1_65)], vec![
 | `entries: usize` | 200,000 | Entries in each list |
 | `letters: usize` | 10,000 | Bytes of all numbers, texts and parties of one entry |
 
-A discount, a fee and a rate go together for one entry: 100.00 GBP less 10 % and 0.30, at 1.15, are 103.16 EUR. For one payout with **several** orders the same fee and rate have to hold for all, each order rounded by itself or the sum at once, one smallest unit for each allowed; also with the largest open discount of each. What does not go together: a fee in each of the two currencies, different fees for the orders of one payout, and `difference` with sums. Then work out the net of each order first, and give that as its amount.
+A discount, a fee and a rate go together for one entry: 100.00 GBP less 10 % and 0.30, at 1.15, are 103.16 EUR. For one payout with **several** orders the same fee and rate have to hold for all, each order rounded by itself or the sum at once, one smallest unit for each allowed where money is changed; also with the largest open discount of each. What does not go together: a fee in each of the two currencies, different fees for the orders of one payout, and `difference` with sums. Then work out the net of each order first, and give that as its amount.
 
 `Kind`, with `code()`: `Discount`, `Fee`, `Small` (within `difference`), `Rate` (another rate, within its `percent`), `Part`; and what is only said to help, and never certain: `Late` (a discount, but too late), `Swapped` (191 for 119), `Sign` (one in, one out).
 
@@ -252,7 +252,7 @@ assert_eq!((&found[0].entries[..], found[0].numbers[0].as_str(), found[0].days),
 # Ok::<(), reconcile::Error>(())
 ```
 
-Two may be the same if amount and currency agree and they have a number in common, unless their names are clearly different: two suppliers may both have an invoice 1001. Or, if one of them has no number, a party in common, and `Rules::days` from the first to the last of all that go together so. With different numbers they never are: a rent is paid every month. One without a number that could be either of two goes with the nearest day. It returns `Vec<Twice { entries: Vec<usize>, numbers: Vec<String>, parties: Vec<String>, days: u32 }>`: `numbers` and `parties` are those all of them have. Not found: the same invoice with another amount or in another currency, with a typing mistake in its number, or with no number and no party. Amounts of 0 are left out. Of `Rules` it uses `days`, `entries` and `letters`.
+Two may be the same if amount and currency agree and they have a number in common, unless their names are clearly different: two suppliers may both have an invoice 1001. Or, if one of them has no number, a party in common, and `Rules::days` from the first to the last of all that go together so; each is in one group only. With different numbers they never are: a rent is paid every month. One without a number that could be either of two goes with the nearest day. It returns `Vec<Twice { entries: Vec<usize>, numbers: Vec<String>, parties: Vec<String>, days: u32 }>`: `numbers` and `parties` are those all of them have. Not found: the same invoice with another amount or in another currency, with a typing mistake in its number, or with no number and no party. Amounts of 0 are left out. Of `Rules` it uses `days`, `entries` and `letters`.
 
 ## Read what a bank gives out
 
@@ -471,12 +471,12 @@ Measured on one core of a laptop (Intel i5-12450H), optimised build; invoices ag
 | 1,000 with 1,100 | 3 ms | 4 MB |
 | 10,000 with 11,000 | 35 ms | 20 MB |
 | 50,000 with 55,000 | 0.22 s | 93 MB |
-| 200,000 with 220,000 | 1.2 s | 345 MB |
+| 200,000 with 220,000 | 1.3 s | 345 MB |
 
 | Others | Time |
 | --- | --- |
 | `duplicates` in 220,000 | 0.15 s |
-| `statements`: camt.053 of 31 MB, OFX, MT940, BAI2 | 0.3 s, 0.1 s, 0.09 s, 0.03 s |
+| `statements`: camt.053 of 31 MB, OFX, MT940, BAI2 | 0.3 s, 0.1 s, 0.1 s, 0.03 s |
 | `table`; `columns`, of any size | 0.06 s; 0.06 s |
 | `changes` of 200,000 lines | 0.10 s |
 | `three_way` with 200,000 lines in each list | 0.3 s |

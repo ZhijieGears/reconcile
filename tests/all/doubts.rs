@@ -50,6 +50,11 @@ fn an_amount_behind_a_number_is_no_number() {
         assert_eq!(matched, [], "{text}");
         assert_eq!(unsure.len(), 1, "{text}");
     }
+    // Whichever it is, his own is among what is asked.
+    let right = [entry(45_000, 5, &[], &["RE-2026-1001/450"], &[ANTON])];
+    let mut all = ways(&asks(&left, &right, Doubt::Number));
+    all.sort_unstable();
+    assert_eq!(all, [(vec![0], vec![0]), (vec![1], vec![0])]);
     let left = [
         entry(90_000, 0, &["RE-2026-1001"], &[], &[ANTON]),
         entry(100_200, 0, &["RE-2026-1002"], &[], &[ANTON]),

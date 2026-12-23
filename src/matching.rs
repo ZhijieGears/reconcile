@@ -669,7 +669,8 @@ impl<'a> Work<'a> {
             return held(Doubt::Back, back);
         }
         if self.is_faint(way) {
-            return held(Doubt::Number, Vec::new());
+            let named = self.surely_named(way)?;
+            return held(Doubt::Number, named);
         }
         if self.rules.strangers {
             return Some(None);
@@ -680,6 +681,21 @@ impl<'a> Work<'a> {
             return held(Doubt::Party, own);
         }
         Some(None)
+    }
+
+    /// Those that one of the second list names without a doubt, if it is all there is for them: the amount is another one, but so may be the number.
+    fn surely_named(&mut self, way: &Way) -> Option<Vec<Way>> {
+        let ([left], [right]) = (&*way.left, &*way.right) else {
+            return Some(Vec::new());
+        };
+        let mut out = Vec::new();
+        for o in self.linked(*right)? {
+            let is_sure = self.how(self.item(o), self.item(*right)) == Some(How::Sure);
+            if o != *left && is_sure && out.len() < OTHERS && self.linked(o)?.len() == 1 {
+                out.push(Way::new(Side::Left, o, vec![*right]));
+            }
+        }
+        Some(out)
     }
 
     /// What else one of the second list may be for, if it is not of the party of the first: others with its amount and party.

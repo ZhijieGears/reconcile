@@ -431,6 +431,8 @@ fn what_was_returned_says_so() {
             true,
             "MD06",
         ),
+        // Not every reason ends with a digit, nor is it always large.
+        ("D", "NMSC", "Reversal focr".to_owned(), true, "FOCR"),
         // The reason only as a number.
         (
             "D",
